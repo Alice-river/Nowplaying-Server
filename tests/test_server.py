@@ -1,4 +1,5 @@
 """受け口の確認。FastAPI が入っている環境 (コンテナの中など) でだけ動く。"""
+import asyncio
 import base64
 import json
 import os
@@ -91,6 +92,38 @@ class IndexTest(unittest.TestCase):
         page = main.versioned_index()
         self.assertNotRegex(page, r'/static/[A-Za-z0-9_-]+\.(?:js|css)"')
         self.assertEqual(page.count("?v="), 4)
+
+
+class Request:
+    def __init__(self, port, headers):
+        self.scope = {"server": ("172.0.0.2", port)}
+        self.headers = headers
+
+
+@unittest.skipIf(main is None, "fastapi is not installed")
+class ControlCallerTest(unittest.TestCase):
+    def caller(self, port, **headers):
+        main.S = main.State()
+        headers = {k.replace("_", "-"): v for k, v in headers.items()}
+        return asyncio.run(main.caller(Request(port, headers)))
+
+    def test_internal_port_accepts_programs_but_not_browsers(self):
+        self.assertEqual(self.caller(main.INGEST_PORT), "local")
+        for origin in ["http://evil.example", "http://172.30.0.40:8000", "null"]:
+            self.assertIsNone(self.caller(main.INGEST_PORT, origin=origin), origin)
+
+    def test_public_port_needs_access(self):
+        self.assertIsNone(self.caller(8001))
+        self.assertIsNone(self.caller(8001, cf_access_jwt_assertion="a.b.c"))
+
+    def test_same_site(self):
+        check = lambda **h: main.same_site(Request(8001, {k.replace("_", "-"): v for k, v in h.items()}))
+        self.assertTrue(check(host="np.example"))
+        self.assertTrue(check(host="np.example", origin="https://np.example", sec_fetch_site="same-origin"))
+        self.assertFalse(check(host="np.example", origin="https://evil.example"))
+        self.assertFalse(check(host="np.example", origin="null"))
+        self.assertFalse(check(host="np.example", sec_fetch_site="cross-site"))
+        self.assertFalse(check(host="np.example", sec_fetch_site="same-site"))
 
 
 if __name__ == "__main__":

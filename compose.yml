@@ -13,10 +13,13 @@ services:
       GENRE_LOOKUP: ${GENRE_LOOKUP:-itunes}
       ITUNES_COUNTRY: ${ITUNES_COUNTRY:-JP}
       ITUNES_LANG: ${ITUNES_LANG:-ja_jp}
+      # 統計ページから PC を操作する場合に、Cloudflare Access の値を入れる。空なら、ページからは操作できない
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
     ports:
       # 受信用 (Agent が送る先)。認証が無いので、インターネットには出さない
       - "${INGEST_BIND:-127.0.0.1:8000}:8000"
-      # 閲覧用 (読み取りのみ)。リバースプロキシやトンネルから、ここへつなぐ
+      # 閲覧用 (読み取りと、Access で確かめた操作だけ)。リバースプロキシやトンネルから、ここへつなぐ
       - "${PUBLIC_BIND:-127.0.0.1:8190}:8001"
     volumes:
       # 記録とジャケット画像。コンテナのユーザー (uid 10001) が書けるようにしておく

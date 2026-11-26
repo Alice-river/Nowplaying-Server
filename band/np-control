@@ -1,0 +1,38 @@
+#!/usr/bin/python3
+"""サーバから PC の再生を操作する。使い方: np-control play|pause|next|previous|volume_up|volume_down
+
+送り先は、受信用の受け口 (NP_CONTROL_URL、既定 http://127.0.0.1:8000/api/control)。
+"""
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+COMMANDS = ("play", "pause", "next", "previous", "volume_up", "volume_down")
+URL = os.environ.get("NP_CONTROL_URL", "http://127.0.0.1:8000/api/control")
+
+
+def main(args):
+    if len(args) != 1 or args[0] not in COMMANDS:
+        print(__doc__, file=sys.stderr)
+        return 2
+    request = urllib.request.Request(
+        URL, data=json.dumps({"command": args[0]}).encode(), method="POST",
+        headers={"Content-Type": "application/json", "X-NowPlaying-Control": "1"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as res:
+            result = json.load(res)
+    except urllib.error.HTTPError as e:
+        print(f"失敗: HTTP {e.code} {e.read(200).decode('utf-8', 'replace')}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as e:
+        print(f"接続できません: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

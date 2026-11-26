@@ -4,13 +4,15 @@ Windows の Agent から再生中の情報を受け取り、聴いた時間を�
 
 受け口は 2 つ (run.py)。
   8000 受信用 (内側のネットワークだけに出す)
-       WS  /ws     Agent が送る (JSON)
+       WS  /ws     Agent が送る (JSON)。操作の指示は、この接続で Agent へ返す
        WS  /sub    受け取る側。接続時に今の状態を 1 回送り、変化のたびに送る
-  8001 閲覧用 (公開してよい。読み取りだけで、WebSocket と書き込みは受け付けない)
+       POST /api/control   サーバ側からの操作。ブラウザからは受け付けない
+  8001 閲覧用 (公開してよい。書き込みは受け付けない。例外は、下の操作だけ)
        /           統計ページ
        /api/…      集計結果
        /covers/…   ジャケット画像
-  両方  GET /state, GET /healthz
+       POST /api/control   統計ページからの操作。Cloudflare Access の署名を確かめられた場合だけ
+  両方  GET /state, GET /healthz, GET /api/control
 """
 import asyncio
 import hashlib
@@ -19,15 +21,18 @@ import logging
 import os
 import re
 import time
+import urllib.parse
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import stats
+from access import AccessVerifier, Denied
 from clean import EMPTY, clean_state, clean_text
 from enrich import COVER_NAME_RE, Enricher, decode_data_uri, save_cover
+from remote import COMMANDS, Busy, NoAgent, Remote
 from store import Store
 from tracker import Tracker
 
@@ -61,6 +66,10 @@ class State:
         self.store = None
         self.tracker = None
         self.cover_dir = ""
+        self.remote = Remote()
+        self.access = AccessVerifier(
+            os.environ.get("CF_ACCESS_TEAM_DOMAIN", ""), os.environ.get("CF_ACCESS_AUD", "")
+        )
 
     def open(self, data_dir, offset_hours):
         self.cover_dir = os.path.join(data_dir, "covers")
@@ -113,9 +122,13 @@ class Connection:
         self.cover_for = None
         self.cover = ""
         self.cover_file = None
+        self.control = False  # この PC が操作を受け付けるか
+        self.updated = 0.0
 
 
 def receive(conn, msg, now):
+    conn.control = msg.get("control") is True
+    conn.updated = now
     state = clean_state(msg)
     song = (state["title"], state["artist"])
     fresh_cover = bool(state["cover"])
@@ -188,7 +201,9 @@ async def lifespan(_app):
 
 
 class Guard:
-    """閲覧用の受け口では、読み取り以外を断る。あわせて、守りのヘッダーを付ける。"""
+    """閲覧用の受け口では、読み取り以外を断る (操作の /api/control は、そこで相手を確かめる)。
+    あわせて、守りのヘッダーを付ける。
+    """
 
     def __init__(self, app):
         self.app = app
@@ -205,7 +220,8 @@ class Guard:
                 await receive_()
                 return await send({"type": "websocket.close", "code": 1008})
             return await self.app(scope, receive_, send)
-        if not ingest and scope["method"] not in ("GET", "HEAD"):
+        control = scope["method"] == "POST" and scope["path"] == "/api/control"
+        if not ingest and scope["method"] not in ("GET", "HEAD") and not control:
             return await JSONResponse({"detail": "read only"}, status_code=405)(scope, receive_, send)
 
         path = scope["path"]
@@ -263,6 +279,66 @@ async def api_recent(limit: int = Query(30, ge=1, le=100)):
     return stats.recent(S.store, limit)
 
 
+async def caller(request):
+    """操作してよい相手なら、どこからの操作かを返す。だめなら None。"""
+    server = request.scope.get("server")
+    if server and server[1] == INGEST_PORT:
+        # 内側のネットワークからの操作。ブラウザは、開いたページ次第でここへ送れてしまうので受けない
+        return None if "origin" in request.headers else "local"
+    try:
+        await S.access.verify(request.headers.get("cf-access-jwt-assertion", ""))
+    except Denied as e:
+        if "cf-access-jwt-assertion" in request.headers:
+            logging.getLogger("nowplaying").warning("control refused: %s", e)
+        return None
+    return "web"
+
+
+def same_site(request):
+    """別のサイトのページが、利用者のログインを使って操作を送ることを防ぐ。"""
+    origin = request.headers.get("origin")
+    if origin is not None and urllib.parse.urlsplit(origin).netloc != request.headers.get("host"):
+        return False
+    return request.headers.get("sec-fetch-site") in (None, "same-origin", "none")
+
+
+@app.get("/api/control")
+async def control_status(request: Request):
+    allowed = await caller(request) is not None
+    return {"allowed": allowed, "available": allowed and S.remote.target(S.owner) is not None}
+
+
+@app.post("/api/control")
+async def control(request: Request):
+    # 独自のヘッダーと JSON を必須にする。別のサイトからこれを付けて送ると、ブラウザの事前確認で止まる
+    if (request.headers.get("x-nowplaying-control") != "1"
+            or not request.headers.get("content-type", "").startswith("application/json")
+            or not same_site(request)):
+        raise HTTPException(status_code=403, detail="forbidden")
+    who = await caller(request)
+    if who is None:
+        raise HTTPException(status_code=403, detail="forbidden")
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > 1024:
+            raise HTTPException(status_code=413, detail="too large")
+    try:
+        command = json.loads(body)["command"]
+        if command not in COMMANDS:
+            raise ValueError(command)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise HTTPException(status_code=400, detail="bad command") from None
+    try:
+        result = await S.remote.send(command, S.owner)
+    except NoAgent:
+        raise HTTPException(status_code=409, detail="no agent") from None
+    except Busy:
+        raise HTTPException(status_code=429, detail="busy") from None
+    logging.getLogger("nowplaying").info("control from %s: %s -> %s", who, command, result)
+    return result
+
+
 @app.api_route("/covers/{name}", methods=["GET", "HEAD"])
 async def cover(name: str):
     if not COVER_NAME_RE.match(name):
@@ -300,6 +376,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 async def agent_socket(ws: WebSocket):
     await ws.accept()
     conn = Connection()
+    S.remote.add(conn, ws.send_text)
     try:
         while True:
             raw = await ws.receive_text()
@@ -310,7 +387,12 @@ async def agent_socket(ws: WebSocket):
                 msg = json.loads(raw)
             except (ValueError, RecursionError):
                 continue
-            if not isinstance(msg, dict) or msg.get("type") != "state":
+            if not isinstance(msg, dict):
+                continue
+            if msg.get("type") == "result":
+                S.remote.result(conn, msg)
+                continue
+            if msg.get("type") != "state":
                 continue
             try:
                 receive(conn, msg, time.time())
@@ -319,6 +401,7 @@ async def agent_socket(ws: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
+        S.remote.remove(conn)
         S.tracker.disconnect(conn)
         if S.owner is conn:
             clear()

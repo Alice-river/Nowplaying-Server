@@ -6,6 +6,8 @@
 
 - **記録する項目**: アーティスト、ジャンル、曲名、アルバム、ジャケット画像、累計再生時間、再生回数、ソース (Spotify、YouTube Music など)
 - **期間ごとの統計**: 全期間 / 年 / 季節 / 月 / 週 / 日。前の期間との比較、推移、曲・アーティスト・ジャンル・ソース・アルバムの順位、曜日と時間帯、はじめて聴いた曲の数、連続で聴いた日数
+- **PC の操作** (任意): 統計ページやサーバのコマンドから、停止 / 再生、次へ / 戻る、再生中のアプリの音量の上下
+- **再生中の表示**: 画面の下に固定したプレーヤーに、ジャケット、曲名、進み具合と、操作ボタンを出します
 - **SNS 向けの書き出し**: 画像 (PNG) と動画 (MP4 / H.264) を、ストーリーズ・リール (1080×1920)、フィード (1080×1350、1080×1080) の大きさで作ります。内容は「まとめ」「サービス」「アーティスト」「曲」「ジャンル」「アルバム」「ジャケット」「時間帯」「曜日」「推移」「記録」から選びます。画像は 1 つ、動画は複数を選べて、選んだ順に流れます (1 つあたり 4 / 5 / 7 / 10 秒)。「曜日」と「推移」は、日の統計では選べません
 
 書き出しは、見ている人のブラウザの中で行うので、サーバに動画の変換ソフトは要りません。
@@ -27,12 +29,44 @@ Agent の設定画面の「サーバへの送信」で、宛先に `INGEST_BIND`
 
 | ポート (コンテナ内) | 用途 | 受け付けるもの | 出してよい範囲 |
 | --- | --- | --- | --- |
-| 8000 | 受信用 | `WS /ws` (Agent が送る)、`WS /sub` (今の状態を受け取る) | **LAN や VPN の内側だけ**。認証はありません |
-| 8001 | 閲覧用 | 読み取り (GET / HEAD) だけ。WebSocket は断る | リバースプロキシやトンネルから公開できる |
+| 8000 | 受信用 | `WS /ws` (Agent が送る)、`WS /sub` (今の状態を受け取る)、`POST /api/control` (操作) | **LAN や VPN の内側だけ**。認証はありません |
+| 8001 | 閲覧用 | 読み取り (GET / HEAD) と、Access で確かめた `POST /api/control` だけ。WebSocket は断る | リバースプロキシやトンネルから公開できる |
 
-- 受信用に届く人は、誰でも記録を書き込めます。インターネットには出さないでください。ブラウザの普通の Web ページからの WebSocket 接続は断ります。
+- 受信用に届く人は、誰でも記録を書き込めて、操作を受け付けている PC を操作できます。インターネットには出さないでください。ブラウザの普通の Web ページからの WebSocket 接続は断ります。
 - 閲覧用のページには、聴いた曲の履歴がすべて出ます。自分だけで見る場合は、プロキシ側で認証 (Cloudflare Access など) をかけてください。
 - `compose.override.example.yml` は、VPN の経路がある Docker ネットワークに参加させる例です。
+
+## PC の操作
+
+Agent の「サーバや Web からの操作を受け付ける」がオンの PC に、次の指示を送れます。
+
+`play` (再生) / `pause` (停止) / `next` (次へ) / `previous` (戻る) / `volume_up` / `volume_down` (再生中のアプリの音量)
+
+### サーバから
+
+受信用の受け口に送ります。ブラウザからの送信 (`Origin` ヘッダーがあるもの) は断ります。
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/control   -H 'Content-Type: application/json' -H 'X-NowPlaying-Control: 1' -d '{"command":"pause"}'
+# または
+NP_CONTROL_URL=http://127.0.0.1:8000/api/control ./band/np-control next
+```
+
+### 統計ページから (Cloudflare Access が必要)
+
+閲覧用の受け口は、[Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/) がリクエストに付ける署名 (`Cf-Access-Jwt-Assertion`) を検証できたときだけ、操作を受け付けます。`.env` に次の 2 つを入れて、`docker compose up -d` を実行します。
+
+```
+CF_ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
+CF_ACCESS_AUD=Access アプリケーションの Application Audience (AUD) タグ
+```
+
+- どちらかが空なら、ページに操作ボタンは出ず、閲覧用の受け口は操作をすべて断ります。
+- **Access のポリシーでログインできる人は、全員が操作できます。** 閲覧だけを許したい人がいる場合は、この設定を使わないでください。
+- 別のサイトのページから勝手に送られないように、独自のヘッダーと送り元の一致も確かめます。
+- 操作はコンテナのログに残ります。
+
+応答は `{"ok": true}`、`{"ok": true, "volume": 60}`、`{"ok": false, "error": "no_session"}` などです。操作を受け付ける PC が無いときは HTTP 409 です。
 
 ## 数え方
 
@@ -66,6 +100,8 @@ docker compose stop && sudo cp -a data data.bak && docker compose start
 | `GET /api/periods` | 記録がある期間の一覧 |
 | `GET /api/stats?kind=month&key=2026-11&limit=20` | 期間の集計。`kind` は `all` `year` `season` `month` `week` `day` |
 | `GET /api/recent?limit=30` | 最近の再生 |
+| `GET /api/control` | この相手が操作できるか (`allowed`)、受け付ける PC があるか (`available`) |
+| `POST /api/control` | PC の操作 ([詳しく](#pc-の操作)) |
 | `GET /healthz` | 動作確認 |
 
 `band/np-line` は、`/state` を読んで tmux の下の行に曲名を出すスクリプトです。

@@ -272,22 +272,122 @@ function drawRecent(items) {
   if (!items.length) $('recent').replaceChildren(el('li', { class: 'muted', text: 'まだ記録がありません。' }));
 }
 
+// ---- 画面の下の、再生中の曲と操作 ----
+// 操作ボタンは、ログインを確かめられて、操作を受け付ける PC があるときだけ出す
+const REMOTE_ERRORS = {
+  'no agent': '操作を受け付けている PC がありません。',
+  disabled: 'PC の Agent で、操作の受け付けがオフになっています。',
+  no_session: '操作できるアプリが、PC で見つかりません。',
+  no_audio: '再生中のアプリの音量が見つかりません。',
+  rejected: 'アプリが、この操作を受け付けませんでした。',
+  busy: '操作が続いています。少し待ってください。',
+  timeout: 'PC から返事がありません。',
+};
+let playback = null; // 直近の再生状態と、受け取った時刻
+let canControl = false;
+let statusTimer = null;
+
+function clock(seconds) {
+  const total = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor(total / 60) % 60;
+  const rest = String(total % 60).padStart(2, '0');
+  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${rest}` : `${minutes}:${rest}`;
+}
+
+const isActive = (s) => !!s && s.state !== 2 && !!(s.title || s.artist);
+
+// 再生中は、受け取ってからの時間を足して、進み具合を動かす
+function drawProgress() {
+  const s = playback;
+  const length = isActive(s) ? s.duration : 0;
+  const position = length > 0
+    ? Math.min(length, s.position + (s.state === 0 ? (performance.now() - s.at) / 1000 : 0)) : 0;
+  $('player-bar').style.width = length > 0 ? `${(position / length) * 100}%` : '0';
+  $('player-time').textContent = length > 0 ? `${clock(position)} / ${clock(length)}` : '';
+}
+
+function drawPlayer() {
+  const s = playback;
+  const active = isActive(s);
+  $('player').hidden = !active && !canControl;
+  $('player').classList.toggle('no-control', !canControl);
+  const playing = active && s.state === 0;
+  const toggle = $('player-toggle');
+  toggle.dataset.command = playing ? 'pause' : 'play';
+  toggle.title = playing ? '停止' : '再生';
+  toggle.setAttribute('aria-label', toggle.title);
+  toggle.classList.toggle('playing', playing);
+  $('player-title').textContent = active ? s.title || s.artist : '再生中の曲はありません';
+  $('player-title').title = $('player-title').textContent;
+  $('player-sub').textContent = active
+    ? [s.state === 1 ? '一時停止' : '', s.artist, s.album, s.source].filter(Boolean).join(' ・ ') : '';
+  const cover = active ? s.coverPath || (String(s.cover).startsWith('data:image/') ? s.cover : '') : '';
+  const image = $('player-cover');
+  image.hidden = !cover;
+  $('player-noart').hidden = !!cover;
+  if (cover && image.getAttribute('src') !== cover) image.src = cover;
+  drawProgress();
+}
+
 async function loadNow() {
   try {
-    const s = await getJson('/state');
-    const active = s.state !== 2 && (s.title || s.artist);
-    $('now').hidden = !active;
-    if (!active) return;
-    $('now-label').textContent = `${s.state === 0 ? '再生中' : '一時停止'}${s.source ? ` ・ ${s.source}` : ''}`;
-    $('now-title').textContent = s.title;
-    $('now-artist').textContent = s.artist;
-    const image = $('now-cover');
-    image.hidden = !s.coverPath;
-    if (s.coverPath && image.getAttribute('src') !== s.coverPath) image.src = s.coverPath;
+    playback = { ...await getJson('/state'), at: performance.now() };
   } catch {
-    $('now').hidden = true;
+    playback = null;
   }
+  drawPlayer();
 }
+
+async function loadRemote() {
+  try {
+    canControl = (await getJson('/api/control')).available === true;
+  } catch {
+    canControl = false;
+  }
+  drawPlayer();
+}
+
+function showStatus(text) {
+  clearTimeout(statusTimer);
+  $('player-status').textContent = text;
+  if (text) statusTimer = setTimeout(() => { $('player-status').textContent = ''; }, 5000);
+}
+
+async function sendCommand(command) {
+  showStatus('');
+  try {
+    const res = await fetch('/api/control', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-NowPlaying-Control': '1' },
+      body: JSON.stringify({ command }),
+    });
+    const body = await res.json();
+    if (res.ok && body.ok) {
+      if (Number.isInteger(body.volume)) showStatus(`音量 ${body.volume}%`);
+    } else {
+      showStatus(REMOTE_ERRORS[body.error || body.detail] || (res.status === 403
+        ? '操作できません。ページを再読み込みしてください。' : '操作に失敗しました。'));
+      loadRemote();
+    }
+  } catch {
+    showStatus('送れませんでした。ページを再読み込みしてください。');
+  }
+  // 曲や状態が変わるのを待って、表示を新しくする
+  setTimeout(loadNow, 1200);
+  setTimeout(loadNow, 3500);
+}
+
+for (const button of document.querySelectorAll('#player button')) {
+  button.addEventListener('click', () => sendCommand(button.dataset.command));
+}
+// 下に固定した分だけ余白を空けて、ページの末尾が隠れないようにする
+new ResizeObserver(() => {
+  const height = $('player').offsetHeight;
+  document.body.style.paddingBottom = height ? `${height + 24}px` : '';
+}).observe($('player'));
+setInterval(() => { if (!document.hidden) drawProgress(); }, 500);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { loadNow(); loadRemote(); } });
 
 async function refresh() {
   try {
@@ -309,6 +409,7 @@ async function start() {
   }
   select(wanted ? wanted.kind : view.kind, wanted ? wanted.key : '');
   loadNow();
+  loadRemote();
 }
 
 window.addEventListener('hashchange', () => {
@@ -329,7 +430,8 @@ window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => { if (report && report.totals.seconds > 0) drawTimeline(report.timeline); }, 200);
 });
-setInterval(() => { if (!document.hidden) loadNow(); }, 10_000);
+setInterval(() => { if (!document.hidden) loadNow(); }, 5000);
+setInterval(() => { if (!document.hidden) loadRemote(); }, 10_000);
 // 今を含む期間は、記録が増えるので、ときどき読み直す
 setInterval(() => { if (!document.hidden && report && report.period.isCurrent) refresh(); }, 60_000);
 start();
