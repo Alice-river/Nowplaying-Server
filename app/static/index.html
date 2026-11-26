@@ -3,14 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b1020">
 <title>NowPlaying 統計</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23d55181'/%3E%3Cpath d='M12 9l12 7-12 7z' fill='white'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23e879f9'/%3E%3Cstop offset='1' stop-color='%23be185d'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='128' height='128' rx='28' fill='url(%23g)'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M54 86V42l36-8v44'/%3E%3Ccircle cx='43' cy='86' r='11' fill='%23fff' stroke='none'/%3E%3Ccircle cx='79' cy='78' r='11' fill='%23fff' stroke='none'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/theme.js"></script>
 </head>
 <body>
+<div class="bg" aria-hidden="true"><i></i><i></i><i></i></div>
+
 <header class="top">
-  <h1>NowPlaying</h1>
+  <h1>
+    <svg viewBox="0 0 128 128" aria-hidden="true"><defs><linearGradient id="logo" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e879f9"/><stop offset="1" stop-color="#be185d"/></linearGradient></defs><rect width="128" height="128" rx="28" fill="url(#logo)"/><g fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><path d="M54 86V42l36-8v44"/><circle cx="43" cy="86" r="11" fill="#fff" stroke="none"/><circle cx="79" cy="78" r="11" fill="#fff" stroke="none"/></g></svg>
+    NowPlaying
+  </h1>
+  <div id="accents" class="accents" role="group" aria-label="アクセントカラー"></div>
 </header>
 
 <nav class="filters" aria-label="期間">
@@ -25,7 +33,7 @@
 <p id="error" class="error" role="alert" hidden></p>
 
 <main id="main">
-  <section class="hero">
+  <section class="card hero">
     <p id="range" class="muted"></p>
     <h2 id="label"></h2>
     <p class="hero-figure"><span class="muted">累計再生時間</span><strong id="total"></strong></p>
@@ -36,6 +44,7 @@
 
   <p id="empty" class="card empty" hidden>この期間の記録はまだありません。Agent の設定で「再生中の曲をサーバへ送る」をオンにして、曲を再生してください。</p>
 
+  <div class="sec">STATS</div>
   <div id="content">
     <section class="card wide">
       <h3 id="timeline-title">推移</h3>
@@ -77,11 +86,13 @@
     </section>
   </div>
 
+  <div class="sec">HISTORY</div>
   <section class="card wide">
     <h3>最近の再生</h3>
     <ol id="recent" class="recent"></ol>
   </section>
 
+  <div class="sec">SHARE</div>
   <section class="card wide" id="export">
     <h3>SNS 向けに書き出す</h3>
     <p class="muted">表示中の期間を、Instagram の大きさの画像や動画にします。作成は、このブラウザの中で行います。</p>

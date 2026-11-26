@@ -103,7 +103,7 @@ class IndexTest(unittest.TestCase):
     def test_every_asset_of_the_real_page_is_versioned(self):
         page = main.versioned_index()
         self.assertNotRegex(page, r'/static/[A-Za-z0-9_-]+\.(?:js|css)"')
-        self.assertEqual(page.count("?v="), 4)
+        self.assertEqual(page.count("?v="), 5)
 
 
 class Request:

@@ -15,8 +15,11 @@
   const FONT = '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Noto Sans JP", system-ui, sans-serif';
   const INK = '#ffffff';
   const INK_2 = 'rgba(255,255,255,0.72)';
-  const ACCENT = '#86b6ef';
-  const BAR = '#3987e5';
+  // 書き出しの色は、ページで選んだアクセントカラーに合わせる (palette で決める)
+  let ACCENT;
+  let BAR;
+  let BASE;
+  let shadeOf; // アクセントカラーを、背景の色に t の分だけ寄せる
   const WEEKDAYS = '月火水木金土日';
   const FADE = 0.35; // 次の内容に移る前に、薄くしていく秒数
   const STILL = 1000; // 静止画は、動きが終わった状態
@@ -49,6 +52,13 @@
   let page = 0; // 動画のプレビューで見ている場面
 
   // ---- 描くための道具 ----
+  function palette() {
+    const { accent, mix, background: base } = window.NPTheme;
+    BAR = accent();
+    ACCENT = mix(BAR, '#ffffff', 0.35);
+    BASE = base;
+    shadeOf = (t) => mix(BAR, base, t);
+  }
   const clamp = (v) => Math.min(1, Math.max(0, v));
   const ease = (v) => 1 - (1 - clamp(v)) ** 3;
   // 時刻 t (秒) に、delay から 0.7 秒かけて現れる。静止画では t を十分大きくする
@@ -125,8 +135,8 @@
       ctx.drawImage(image, (image.naturalWidth - side) / 2, (image.naturalHeight - side) / 2, side, side, x, y, size, size);
     } else {
       const gradient = ctx.createLinearGradient(x, y, x + size, y + size);
-      gradient.addColorStop(0, '#256abf');
-      gradient.addColorStop(1, '#0d366b');
+      gradient.addColorStop(0, shadeOf(0.35));
+      gradient.addColorStop(1, shadeOf(0.75));
       ctx.fillStyle = gradient;
       ctx.fillRect(x, y, size, size);
       write(ctx, Array.from(label || '♪')[0], x + size / 2, y + size * 0.66, { size: size * 0.46, weight: 700, color: INK_2, align: 'center' });
@@ -138,7 +148,7 @@
   const tiny = document.createElement('canvas');
   const soft = document.createElement('canvas');
   function background(ctx, f, t) {
-    ctx.fillStyle = '#10111a';
+    ctx.fillStyle = BASE;
     ctx.fillRect(0, 0, f.width, f.height);
     const image = images.get(report.covers[0]);
     if (image) {
@@ -154,8 +164,8 @@
       ctx.drawImage(soft, (f.width - size) / 2, (f.height - size) / 2, size, size);
     } else {
       const gradient = ctx.createLinearGradient(0, 0, f.width, f.height);
-      gradient.addColorStop(0, '#2b1d45');
-      gradient.addColorStop(1, '#0d2442');
+      gradient.addColorStop(0, shadeOf(0.6));
+      gradient.addColorStop(1, BASE);
       ctx.fillStyle = gradient;
       ctx.fillRect(0, 0, f.width, f.height);
     }
@@ -621,6 +631,7 @@
 
   function preview() {
     if (!report || busy) return;
+    palette();
     clearResult();
     const selected = scenes();
     page = Math.min(Math.max(0, page), Math.max(0, selected.length - 1));
@@ -779,6 +790,7 @@
 
   async function run(job) {
     if (!report || busy || !scenes().length) return;
+    palette();
     clearResult();
     busy = true;
     lock(true);
@@ -819,6 +831,9 @@
       if (e.name !== 'AbortError') $('ex-status').textContent = '共有できませんでした。「保存する」を使ってください。';
     }
   });
+
+  // 色を変えたら、プレビューを描き直す
+  window.addEventListener('np-accent', preview);
 
   let signature = '';
   window.NPExport = {
