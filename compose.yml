@@ -16,6 +16,10 @@ services:
       # 統計ページから PC を操作する場合に、Cloudflare Access の値を入れる。空なら、ページからは操作できない
       CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
+      # Last.fm から再生履歴を定期的に取り込む場合に入れる。空なら使わない
+      LASTFM_USER: ${LASTFM_USER:-}
+      LASTFM_API_KEY: ${LASTFM_API_KEY:-}
+      LASTFM_SOURCE: ${LASTFM_SOURCE:-Spotify}
     ports:
       # 受信用 (Agent が送る先)。認証が無いので、インターネットには出さない
       - "${INGEST_BIND:-127.0.0.1:8000}:8000"
@@ -31,7 +35,8 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    mem_limit: 192m
+    # 何年分もの履歴を取り込むと、全期間の集計でメモリを使う
+    mem_limit: 384m
     pids_limit: 64
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=3); u.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"]

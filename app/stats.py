@@ -352,7 +352,16 @@ def report(store, kind, key, now, limit=20):
         best_streak = max(best_streak, streak)
         previous_day = day
 
+    # 出典の表示が必要な取り込み元が、この期間に含まれるか
+    credits = []
+    if store.db.execute(
+        "SELECT 1 FROM listens l JOIN imports i ON i.play_id = l.play_id "
+        "WHERE i.format = 'lastfm' AND l.lhour >= ? AND l.lhour < ? LIMIT 1", (first, last),
+    ).fetchone():
+        credits.append("Last.fm")
+
     return {
+        "credits": credits,
         "period": period,
         "totals": {
             "seconds": round(total), "plays": len(plays), "tracks": len(tracks), "artists": len(artists),

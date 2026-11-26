@@ -1,0 +1,307 @@
+"""Spotify から取り寄せた再生履歴を、記録に取り込む (Last.fm からの取得 lastfm.py も、ここを通して足す)。
+
+使い方 (データのあるサーバで):
+  python importer.py [--dry-run] [--include-private] [--data /data] <ZIP か JSON> ...
+  「-」を指定すると、標準入力の ZIP か JSON を読む。
+
+対応する形式 (どちらも、時刻は再生が「終わった」時刻で UTC)
+  拡張ストリーミング履歴   Streaming_History_Audio_*.json、endsong_*.json   (ts, ms_played)
+  アカウントデータ         StreamingHistory_music_*.json、StreamingHistory*.json   (endTime は分まで, msPlayed)
+
+取り込まないもの
+  曲名やアーティスト名の無いもの (ポッドキャストなど)、1 秒未満、プライベートセッション (指定で含められる)、
+  すでに取り込んだもの、Agent が記録した時間と半分より多く重なるもの (二重に数えないため)。
+曲、アーティスト、アルバム、時刻、聴いた長さ以外の項目 (IP アドレスなど) は保存しない。
+"""
+import argparse
+import bisect
+import collections
+import datetime as dt
+import hashlib
+import io
+import json
+import os
+import re
+import sqlite3
+import sys
+import zipfile
+
+from clean import clean_text
+from store import SCHEMA, Store, track_key
+
+SOURCE = "Spotify"
+ESTIMATE = "lastfm"  # 聴いた長さが推定の取り込み
+MEMBER_RE = re.compile(
+    r"(^|/)(Streaming_History_Audio[^/]*|endsong[^/]*|StreamingHistory(_music)?_?\d*)\.json$", re.IGNORECASE
+)
+MIN_MS = 1000
+MAX_MS = 24 * 3600 * 1000
+MAX_MEMBER_BYTES = 200 * 1024 * 1024
+LIVE_PADDING = 30  # Agent の記録の前後に足す余裕 (秒)
+SAME_PLAY_END = 90  # 形式の違う履歴で、同じ再生とみなす終了時刻のずれ (秒)
+SAME_PLAY_LENGTH = 5
+BATCH = 500
+OLDEST = dt.datetime(2006, 1, 1, tzinfo=dt.timezone.utc).timestamp()
+
+Entry = collections.namedtuple("Entry", "start end title artist album format")
+
+
+class ImportFailed(Exception):
+    pass
+
+
+def documents(name, data):
+    """(ファイル名, JSON の中身) を返す。ZIP なら、対応する名前の中身だけ。"""
+    if data[:4] == b"PK\x03\x04":
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                members = [m for m in archive.infolist() if MEMBER_RE.search(m.filename)]
+                for member in sorted(members, key=lambda m: m.filename):
+                    if member.file_size > MAX_MEMBER_BYTES:
+                        raise ImportFailed(f"{member.filename} が大きすぎます")
+                    yield member.filename, _json(member.filename, archive.read(member))
+        except zipfile.BadZipFile as e:
+            raise ImportFailed(f"{name}: ZIP を読めません ({e})") from e
+    else:
+        yield name, _json(name, data)
+
+
+def _json(name, data):
+    try:
+        value = json.loads(data.decode("utf-8-sig"))
+    except (ValueError, UnicodeError, RecursionError) as e:
+        raise ImportFailed(f"{name}: JSON を読めません") from e
+    if not isinstance(value, list):
+        raise ImportFailed(f"{name}: 再生履歴の形式ではありません")
+    return value
+
+
+def parse(item, include_private=False, now=None):
+    """1 件を読む。(Entry, None) か (None, 取り込まない理由) を返す。"""
+    if not isinstance(item, dict):
+        return None, "unknown"
+    try:
+        if "ms_played" in item and "ts" in item:
+            kind, ms = "extended", item["ms_played"]
+            end = dt.datetime.fromisoformat(str(item["ts"]).replace("Z", "+00:00"))
+            title = item.get("master_metadata_track_name")
+            artist = item.get("master_metadata_album_artist_name")
+            album = item.get("master_metadata_album_album_name")
+            private = item.get("incognito_mode") is True
+        elif "msPlayed" in item and "endTime" in item:
+            kind, ms = "basic", item["msPlayed"]
+            end = dt.datetime.strptime(str(item["endTime"]), "%Y-%m-%d %H:%M")
+            title, artist, album, private = item.get("trackName"), item.get("artistName"), "", False
+        else:
+            return None, "unknown"
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=dt.timezone.utc)
+        end = end.timestamp()
+    except (ValueError, TypeError, OverflowError):
+        return None, "invalid"
+    title, artist, album = clean_text(title), clean_text(artist), clean_text(album)
+    if not title or not artist:
+        return None, "not_music"
+    if isinstance(ms, bool) or not isinstance(ms, (int, float)) or not 0 <= ms <= MAX_MS:
+        return None, "invalid"
+    if ms < MIN_MS:
+        return None, "too_short"
+    now = dt.datetime.now(dt.timezone.utc).timestamp() if now is None else now
+    if not OLDEST <= end <= now + 86400:
+        return None, "invalid"
+    if private and not include_private:
+        return None, "private"
+    return Entry(end - ms / 1000, end, title, artist, album, kind), None
+
+
+class Spans:
+    """重なりをまとめた時間の区間。ある区間と、何秒重なるかを調べる。"""
+
+    def __init__(self, spans):
+        merged = []
+        for start, end in sorted(spans):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        self.spans = merged
+        self.ends = [end for _, end in merged]
+
+    def overlap(self, start, end):
+        total = 0.0
+        for index in range(bisect.bisect_right(self.ends, start), len(self.spans)):
+            low, high = self.spans[index]
+            if low >= end:
+                break
+            total += min(end, high) - max(start, low)
+        return total
+
+
+def entry_key(entry):
+    if entry.format == ESTIMATE:
+        # Last.fm は聴いた長さが推定で、取り直すと変わることがあるので、開始時刻と曲で見分ける
+        text = f"{ESTIMATE}|{entry.start:.0f}|{track_key(entry.title, entry.artist)}"
+    else:
+        text = f"{entry.end:.0f}|{track_key(entry.title, entry.artist)}|{(entry.end - entry.start) * 1000:.0f}"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
+def overlapping_imports(store, entry, formats=None):
+    """この再生と時間が重なる、取り込み済みの再生。短いほうの半分より多く重なるものを返す。"""
+    rows = store.db.execute(
+        "SELECT p.id, p.started_at, p.updated_at, i.format FROM plays p JOIN imports i ON i.play_id = p.id "
+        "WHERE p.lhour BETWEEN ? AND ? AND p.started_at < ? AND p.updated_at > ?",
+        (store.lhour(entry.start) - 25, store.lhour(entry.end), entry.end, entry.start),
+    ).fetchall()
+    found = []
+    for row in rows:
+        if formats and row["format"] not in formats:
+            continue
+        shared = min(entry.end, row["updated_at"]) - max(entry.start, row["started_at"])
+        if shared > min(entry.end - entry.start, row["updated_at"] - row["started_at"]) / 2:
+            found.append(row["id"])
+    return found
+
+
+def delete_imported(store, play_id):
+    store.db.execute("DELETE FROM imports WHERE play_id=?", (play_id,))
+    store.db.execute("DELETE FROM listens WHERE play_id=?", (play_id,))
+    store.db.execute("DELETE FROM plays WHERE id=?", (play_id,))
+
+
+def import_entries(store, entries, source=SOURCE):
+    """記録に足して、件数を返す。何度実行しても、同じ再生は 1 回しか入らない。"""
+    result = collections.Counter()
+    live = Spans(
+        (row[0] - LIVE_PADDING, row[1] + LIVE_PADDING)
+        for row in store.db.execute(
+            "SELECT started_at, updated_at FROM plays WHERE seconds > 0 "
+            "AND id NOT IN (SELECT play_id FROM imports)"
+        )
+    )
+    # 情報の多い拡張の履歴を先に入れ、同じ再生がアカウントデータにもあれば、後のほうを捨てる
+    ordered = sorted(entries, key=lambda e: (e.format != "extended", e.end))
+    for first in range(0, len(ordered), BATCH):
+        store.db.execute("BEGIN IMMEDIATE")
+        try:
+            for entry in ordered[first:first + BATCH]:
+                result[_import_one(store, live, entry, result, source)] += 1
+            store.db.execute("COMMIT")
+        except BaseException:
+            store.db.execute("ROLLBACK")
+            raise
+    return result
+
+
+def _import_one(store, live, entry, result, source):
+    length = entry.end - entry.start
+    key = entry_key(entry)
+    if store.db.execute("SELECT 1 FROM imports WHERE key=?", (key,)).fetchone():
+        return "already_imported"
+    if live.overlap(entry.start, entry.end) > length / 2:
+        return "already_recorded"
+    # 推定 (Last.fm) は、ほかの取り込みと同じ時間なら足さない。時間で比べるので、曲名の表記が違ってもよい
+    if entry.format == ESTIMATE and overlapping_imports(store, entry):
+        return "already_imported"
+    row = store.db.execute("SELECT id FROM tracks WHERE key=?", (track_key(entry.title, entry.artist),)).fetchone()
+    if row and store.db.execute(
+        "SELECT 1 FROM plays p JOIN imports i ON i.play_id = p.id WHERE p.track_id=? AND i.format<>? "
+        "AND ABS(p.updated_at - ?) <= ? AND ABS(p.seconds - ?) <= ?",
+        (row[0], entry.format, entry.end, SAME_PLAY_END, length, SAME_PLAY_LENGTH),
+    ).fetchone():
+        return "already_imported"
+    if entry.format != ESTIMATE:
+        # 取り寄せた履歴は実際の長さなので、同じ時間の推定と入れ替える
+        for play_id in overlapping_imports(store, entry, (ESTIMATE,)):
+            delete_imported(store, play_id)
+            result["replaced"] += 1
+    track_id = store.upsert_track(entry.title, entry.artist, entry.album, 0, entry.end)
+    play_id = store.new_play(track_id, source, entry.start)
+    store.add_listen_rows(play_id, entry.start, entry.end)
+    store.db.execute("INSERT INTO imports (key, play_id, format) VALUES (?,?,?)", (key, play_id, entry.format))
+    result["seconds"] += length
+    return "imported"
+
+
+def read_files(paths, include_private=False, stdin=None):
+    entries, skipped, used = [], collections.Counter(), []
+    for path in paths:
+        if path == "-":
+            data = (stdin or sys.stdin.buffer).read()
+        else:
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                raise ImportFailed(f"{path}: 開けません ({e.strerror})") from e
+        for name, items in documents(path, data):
+            used.append((name, len(items)))
+            for item in items:
+                entry, reason = parse(item, include_private)
+                if entry:
+                    entries.append(entry)
+                else:
+                    skipped[reason] += 1
+    return entries, skipped, used
+
+
+LABELS = {
+    "imported": "取り込む", "already_imported": "すでに取り込み済み", "already_recorded": "Agent の記録と重なる",
+    "not_music": "曲でない (曲名なし)", "too_short": "1 秒未満", "private": "プライベートセッション",
+    "invalid": "内容が正しくない", "unknown": "知らない形式",
+}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Spotify の再生履歴を取り込む")
+    parser.add_argument("files", nargs="+", help="ZIP か JSON。- は標準入力")
+    parser.add_argument("--data", default=os.environ.get("DATA_DIR", "/data"), help="データのフォルダ")
+    parser.add_argument("--dry-run", action="store_true", help="件数を調べるだけで、何も変えない")
+    parser.add_argument("--include-private", action="store_true", help="プライベートセッションの再生も取り込む")
+    args = parser.parse_args(argv)
+    database = os.path.join(args.data, "nowplaying.db")
+    if not os.path.isfile(database):
+        print(f"記録がありません: {database}", file=sys.stderr)
+        return 1
+    offset = int(os.environ.get("TZ_OFFSET_HOURS", "9")) * 3600
+    try:
+        entries, skipped, used = read_files(args.files, args.include_private)
+    except ImportFailed as e:
+        print(e, file=sys.stderr)
+        return 1
+    if not entries:
+        print("取り込める再生履歴がありませんでした。読んだファイル:", used or "なし", file=sys.stderr)
+        return 1
+    if args.dry_run:
+        # 本物は読むだけにして、写しに取り込んで数える
+        store = Store(":memory:", offset_seconds=offset)
+        source = sqlite3.connect(database)
+        try:
+            source.backup(store.db)
+        finally:
+            source.close()
+        store.db.executescript(SCHEMA)  # 写しが古い形でも読めるようにする
+    else:
+        store = Store(database, offset_seconds=offset)
+    try:
+        result = import_entries(store, entries) + skipped
+    finally:
+        store.close()
+    seconds = result.pop("seconds", 0)
+    replaced = result.pop("replaced", 0)
+    day = lambda t: dt.datetime.fromtimestamp(t + offset, dt.timezone.utc).date()  # noqa: E731
+    print(f"ファイル {len(used)} 個、{sum(n for _, n in used)} 件を読みました")
+    print(f"曲の再生: {day(min(e.end for e in entries))} 〜 {day(max(e.end for e in entries))}")
+    for reason, label in LABELS.items():
+        if result[reason]:
+            print(f"  {label}: {result[reason]} 件")
+    if replaced:
+        print(f"  Last.fm の推定と入れ替える: {replaced} 件")
+    print(f"{'取り込める' if args.dry_run else '取り込んだ'}時間: {seconds / 3600:.1f} 時間")
+    if args.dry_run:
+        print("確認だけなので、何も変えていません。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

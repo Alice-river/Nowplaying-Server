@@ -42,6 +42,13 @@ CREATE TABLE IF NOT EXISTS listens (
   seconds REAL NOT NULL DEFAULT 0,
   PRIMARY KEY (play_id, lhour)
 );
+-- 後から取り込んだ再生 (importer.py)。同じ履歴を二度取り込まないための目印
+CREATE TABLE IF NOT EXISTS imports (
+  key TEXT PRIMARY KEY,
+  play_id INTEGER NOT NULL REFERENCES plays(id),
+  format TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS imports_play ON imports(play_id);
 CREATE INDEX IF NOT EXISTS plays_lhour ON plays(lhour);
 CREATE INDEX IF NOT EXISTS plays_track ON plays(track_id);
 CREATE INDEX IF NOT EXISTS listens_lhour ON listens(lhour);
@@ -128,24 +135,28 @@ class Store:
             return
         self.db.execute("BEGIN")
         try:
-            at = start
-            while at < end:
-                hour = self.lhour(at)
-                boundary = (hour + 1) * 3600 - self.offset
-                stop = min(end, boundary)
-                self.db.execute(
-                    "INSERT INTO listens (play_id, lhour, seconds) VALUES (?,?,?) "
-                    "ON CONFLICT(play_id, lhour) DO UPDATE SET seconds = seconds + excluded.seconds",
-                    (play_id, hour, stop - at),
-                )
-                at = stop
-            self.db.execute(
-                "UPDATE plays SET seconds = seconds + ?, updated_at=? WHERE id=?", (end - start, end, play_id)
-            )
+            self.add_listen_rows(play_id, start, end)
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
+
+    def add_listen_rows(self, play_id, start, end):
+        """add_listen の中身。呼ぶ側がトランザクションを開いておく (まとめて取り込むとき用)。"""
+        at = start
+        while at < end:
+            hour = self.lhour(at)
+            boundary = (hour + 1) * 3600 - self.offset
+            stop = min(end, boundary)
+            self.db.execute(
+                "INSERT INTO listens (play_id, lhour, seconds) VALUES (?,?,?) "
+                "ON CONFLICT(play_id, lhour) DO UPDATE SET seconds = seconds + excluded.seconds",
+                (play_id, hour, stop - at),
+            )
+            at = stop
+        self.db.execute(
+            "UPDATE plays SET seconds = seconds + ?, updated_at=? WHERE id=?", (end - start, end, play_id)
+        )
 
     # ---- 追加の情報 (画像とジャンル) を取りに行く対象 ----
     def next_cover_download(self, max_tries=3):

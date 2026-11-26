@@ -534,6 +534,11 @@
     if (index < list.length - 1) ctx.globalAlpha = clamp((per - local) / FADE);
     TEMPLATES[list[index]](ctx, f, { x: f.side, y: f.top, w: f.width - f.side * 2, h: f.height - f.top - f.bottom }, local);
     ctx.restore();
+    // Last.fm の記録を含むときは、出典を入れる (利用規約で必要)
+    if ((report.credits || []).includes('Last.fm')) {
+      write(ctx, 'Data from Last.fm · powered by AudioScrobbler', f.width / 2, f.height - Math.max(18, f.bottom - 48),
+        { size: 20, color: INK_2, align: 'center' });
+    }
   }
 
   const renderStill = (formatName, id) => render(formatName, [id], STILL, STILL * 2);
@@ -820,7 +825,7 @@
     async update(data) {
       if (busy) return;
       // 同じ内容の読み直しでは、できあがった画像や動画を消さない
-      const next = JSON.stringify([data.period, data.totals, data.previous, data.records, data.covers, data.tracks,
+      const next = JSON.stringify([data.period, data.credits, data.totals, data.previous, data.records, data.covers, data.tracks,
         data.artists, data.albums, data.genres, data.sources, data.hours, data.heatmap, data.timeline]);
       if (next === signature) return;
       const samePeriod = report && report.period.key === data.period.key;

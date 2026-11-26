@@ -28,6 +28,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+import lastfm
 import stats
 from access import AccessVerifier, Denied
 from clean import EMPTY, clean_state, clean_text
@@ -67,6 +68,7 @@ class State:
         self.tracker = None
         self.cover_dir = ""
         self.remote = Remote()
+        self.lastfm = None  # Last.fm からの取得 (設定があるときだけ)
         self.access = AccessVerifier(
             os.environ.get("CF_ACCESS_TEAM_DOMAIN", ""), os.environ.get("CF_ACCESS_AUD", "")
         )
@@ -148,7 +150,9 @@ def receive(conn, msg, now):
     elif conn.cover_for != song:
         conn.cover_for, conn.cover, conn.cover_file = None, "", None
 
-    track_id = S.tracker.update(conn, state, now)
+    # Agent が記録しないように指定した曲 (record: false) は、聴いた時間に数えない。表示と操作はそのまま
+    record = msg.get("record") is not False
+    track_id = S.tracker.update(conn, state if record else {**state, "state": 1, "playing": False}, now)
     cover_path = ""
     if track_id is not None:
         if state["cover"].startswith("data:") and conn.cover_file:
@@ -194,6 +198,9 @@ async def lifespan(_app):
         clean=clean_text,
     )
     tasks = [asyncio.create_task(expire_loop()), asyncio.create_task(enricher.run())]
+    S.lastfm = lastfm.from_environment(S.store, os.environ, clean=clean_text)
+    if S.lastfm:
+        tasks.append(asyncio.create_task(S.lastfm.run()))
     yield
     for task in tasks:
         task.cancel()
@@ -272,6 +279,12 @@ async def api_stats(
         return stats.report(S.store, kind, key, time.time(), limit)
     except stats.BadPeriod:
         raise HTTPException(status_code=400, detail="bad period") from None
+
+
+@app.get("/api/lastfm")
+async def api_lastfm():
+    """Last.fm からの取得の状況。キーは返さない。"""
+    return S.lastfm.status() if S.lastfm else {"enabled": False}
 
 
 @app.get("/api/recent")

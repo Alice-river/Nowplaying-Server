@@ -169,6 +169,7 @@ fieldset .actions { margin-top: 8px; }
 .tip { position: fixed; z-index: 10; pointer-events: none; background: var(--text); color: var(--page); border-radius: 6px; padding: 6px 10px; font-size: 12px; line-height: 1.4; max-width: 240px; }
 .tip strong { display: block; font-size: 14px; }
 footer { margin-top: 24px; }
+footer a { color: inherit; }
 
 /* 画面の下に固定するプレーヤー: 左に操作、中央に曲、右に音量 */
 .player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 8; background: var(--surface); border-top: 1px solid var(--border); box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.22); padding-bottom: env(safe-area-inset-bottom); }

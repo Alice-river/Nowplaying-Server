@@ -424,6 +424,22 @@ async function refresh() {
   }
 }
 
+// Last.fm から取り込んでいる場合は、出典と取得の状況を出す
+async function loadLastfm() {
+  try {
+    const status = await getJson('/api/lastfm');
+    $('lastfm').hidden = !status.enabled;
+    if (!status.enabled) return;
+    $('lastfm-link').href = `https://www.last.fm/user/${encodeURIComponent(status.user)}`;
+    const time = new Intl.DateTimeFormat('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tokyo' });
+    $('lastfm-status').textContent = status.error
+      ? ` 取得できていません: ${status.error}`
+      : status.lastSync ? ` 最終取得 ${time.format(status.lastSync)}` : ' まだ取得していません。';
+  } catch {
+    $('lastfm').hidden = true;
+  }
+}
+
 async function start() {
   const wanted = fromHash();
   try {
@@ -434,6 +450,7 @@ async function start() {
   select(wanted ? wanted.kind : view.kind, wanted ? wanted.key : '');
   loadNow();
   loadRemote();
+  loadLastfm();
 }
 
 window.addEventListener('hashchange', () => {
@@ -456,6 +473,7 @@ window.addEventListener('resize', () => {
 });
 setInterval(() => { if (!document.hidden) loadNow(); }, 5000);
 setInterval(() => { if (!document.hidden) loadRemote(); }, 10_000);
+setInterval(() => { if (!document.hidden) loadLastfm(); }, 60_000);
 // 今を含む期間は、記録が増えるので、ときどき読み直す
 setInterval(() => { if (!document.hidden && report && report.period.isCurrent) refresh(); }, 60_000);
 start();

@@ -84,6 +84,41 @@ CF_ACCESS_AUD=Access アプリケーションの Application Audience (AUD) タ�
 - 10 秒未満しか聴いていない曲は調べません。
 - ジャケット画像は、Agent が送ったものを `data/covers` に保存します。URL で届いた画像は、サーバがインターネットから取得します (内側のアドレスには接続しません)。画像が無いか小さい場合は、iTunes の画像を使います。
 
+## Spotify の再生履歴の取り込み
+
+Spotify の[アカウントのプライバシー設定](https://www.spotify.com/account/privacy/)から取り寄せた再生履歴 (ZIP) を、記録に足せます。「拡張ストリーミング履歴」(全期間) と「アカウントデータ」の両方に対応します。
+
+```bash
+# 件数を調べるだけ (何も変えない)
+docker run --rm -i --network none --memory 1g -v "$PWD/data":/data nowplaying-app python importer.py --dry-run - < my_spotify_data.zip
+# 取り込む (先に data をバックアップする)
+docker run --rm -i --network none --memory 1g -v "$PWD/data":/data nowplaying-app python importer.py - < my_spotify_data.zip
+```
+
+- 記録するのは、曲名、アーティスト、アルバム、時刻、聴いた長さだけです。IP アドレスなどは保存しません。
+- ポッドキャストなど曲でないもの、1 秒未満、プライベートセッション (`--include-private` で含められます) は取り込みません。
+- 同じファイルを何度取り込んでも、同じ再生は 1 回だけです。Agent が記録した時間と半分より多く重なる再生も取り込みません。
+- 曲の長さは履歴に無いので、取り込んだ再生は 30 秒以上を 1 回と数えます。ジャンルとジャケットは後から順に調べます (1 曲 4 秒ほど)。
+- 取り込んだあとも Spotify を二重に数えないように、Agent の「Spotify は統計に記録しない」をオンにしてください (Agent は `record: false` を付けて送り、サーバは表示と操作にだけ使います)。以後の Spotify の分は、新しい履歴を取り寄せて取り込みます。
+
+## Last.fm から定期的に取り込む (任意)
+
+[Last.fm](https://www.last.fm/) に Spotify などを連携すると、どの端末で聴いた曲も Last.fm に記録されます。このサーバは、それを API で 5 分ごとに取り込めます。
+
+1. Last.fm のアカウントを作り、[アプリの連携](https://www.last.fm/settings/applications)で Spotify をつなぐ。
+2. [API キーを作る](https://www.last.fm/api/account/create) (使うのは「API key」だけ。Shared secret は使いません)。
+3. サーバで設定する。ユーザー名とキーを聞かれます。
+
+```bash
+sudo sh tools/set-lastfm.sh .
+```
+
+- **聴いた長さは推定です。** Last.fm が教えるのは曲と開始時刻だけなので、曲の長さ (次の曲が早く始まれば、そこまで。長さが不明なら 210 秒) を聴いたことにします。Last.fm には、30 秒より長い曲を半分か 4 分以上聴いたものだけが記録されます。
+- 聴き始めて 10 分以上たった曲を取り込みます。初回と 1 日 1 回は、直近 14 日を取り直します。それより前の分は、上の履歴の取り込みを使ってください。
+- **二重に数えないために**、Agent が記録した時間、取り込み済みの履歴と重なる分は取り込みません。あとから Spotify の履歴を取り込むと、同じ時間の推定は実際の長さに入れ替わります。同じ曲を Agent でも記録する場合は、Agent の「Spotify は統計に記録しない」をオンにしてください。
+- Last.fm の記録はソースを区別できないので、すべて `LASTFM_SOURCE` (既定 `Spotify`) として記録します。Spotify 以外も Last.fm に送っている場合は注意してください。
+- [利用規約](https://www.last.fm/api/tos): 非商用で使い、出典を表示します (ページの下と、該当する期間の書き出し画像に出ます)。**ページを一般公開するには、Last.fm の事前の承認が必要です。**
+
 ## データ
 
 `data/nowplaying.db` (SQLite) と `data/covers/` だけです。バックアップは、止めてからフォルダごとコピーします。
@@ -100,6 +135,7 @@ docker compose stop && sudo cp -a data data.bak && docker compose start
 | `GET /api/periods` | 記録がある期間の一覧 |
 | `GET /api/stats?kind=month&key=2026-11&limit=20` | 期間の集計。`kind` は `all` `year` `season` `month` `week` `day` |
 | `GET /api/recent?limit=30` | 最近の再生 |
+| `GET /api/lastfm` | Last.fm からの取得の状況 (設定していなければ `enabled: false`) |
 | `GET /api/control` | この相手が操作できるか (`allowed`)、受け付ける PC があるか (`available`) |
 | `POST /api/control` | PC の操作 ([詳しく](#pc-の操作)) |
 | `GET /healthz` | 動作確認 |

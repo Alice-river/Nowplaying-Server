@@ -57,6 +57,18 @@ class ReceiveTest(unittest.TestCase):
         main.receive(conn, self.message(title="other", keepCover=True), time.time())
         self.assertEqual((main.snapshot()["cover"], main.snapshot()["coverPath"]), ("", ""))
 
+    def test_song_marked_not_to_record_is_shown_but_not_counted(self):
+        conn = main.Connection()
+        now = time.time()
+        main.receive(conn, self.message(title="yt", source="YouTube Music"), now)
+        for offset in (5, 10, 15, 20):
+            main.receive(conn, self.message(title="sp", source="Spotify", record=False), now + offset)
+        self.assertEqual((main.snapshot()["title"], main.snapshot()["playing"]), ("sp", True))
+        rows = main.S.store.db.execute(
+            "SELECT t.title, p.seconds FROM plays p JOIN tracks t ON t.id = p.track_id").fetchall()
+        self.assertEqual([(r[0], round(r[1])) for r in rows], [("yt", 5)])
+        self.assertEqual(main.S.store.db.execute("SELECT COUNT(*) FROM tracks WHERE title='sp'").fetchone()[0], 0)
+
     def test_broken_cover_is_dropped(self):
         main.receive(main.Connection(), self.message(cover="data:image/png;base64,AAAA"), time.time())
         self.assertEqual(main.snapshot()["cover"], "")
