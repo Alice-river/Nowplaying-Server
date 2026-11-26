@@ -1,0 +1,10 @@
+.env
+compose.override.yml
+data/
+*.db
+*.db-*
+__pycache__/
+*.pyc
+*.log
+*.key
+*.pem

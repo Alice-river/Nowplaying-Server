@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>NowPlaying 統計</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23d55181'/%3E%3Cpath d='M12 9l12 7-12 7z' fill='white'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <h1>NowPlaying</h1>
+  <div id="now" class="now" hidden aria-live="polite">
+    <img id="now-cover" alt="" width="48" height="48">
+    <div class="now-text">
+      <span id="now-label" class="muted">再生中</span>
+      <strong id="now-title"></strong>
+      <span id="now-artist" class="muted"></span>
+    </div>
+  </div>
+</header>
+
+<nav class="filters" aria-label="期間">
+  <div id="kinds" class="segmented" role="group" aria-label="期間の種類"></div>
+  <div id="picker" class="picker">
+    <button id="older" type="button" aria-label="前の期間">‹</button>
+    <select id="period" aria-label="期間を選ぶ"></select>
+    <button id="newer" type="button" aria-label="次の期間">›</button>
+  </div>
+</nav>
+
+<p id="error" class="error" role="alert" hidden></p>
+
+<main id="main">
+  <section class="hero">
+    <p id="range" class="muted"></p>
+    <h2 id="label"></h2>
+    <p class="hero-figure"><span class="muted">累計再生時間</span><strong id="total"></strong></p>
+    <p id="delta" class="muted"></p>
+    <dl id="tiles" class="tiles"></dl>
+    <p id="records" class="muted"></p>
+  </section>
+
+  <p id="empty" class="card empty" hidden>この期間の記録はまだありません。Agent の設定で「再生中の曲をサーバへ送る」をオンにして、曲を再生してください。</p>
+
+  <div id="content">
+    <section class="card wide">
+      <h3 id="timeline-title">推移</h3>
+      <div id="timeline" class="columns"></div>
+      <details><summary>表で見る</summary><div id="timeline-table" class="table-wrap"></div></details>
+    </section>
+
+    <section class="card">
+      <h3>よく聴いた曲</h3>
+      <ol id="tracks" class="ranking"></ol>
+      <button type="button" class="more" data-list="tracks" hidden>もっと見る</button>
+    </section>
+
+    <section class="card">
+      <h3>よく聴いたアーティスト</h3>
+      <ol id="artists" class="ranking round"></ol>
+      <button type="button" class="more" data-list="artists" hidden>もっと見る</button>
+    </section>
+
+    <section class="card">
+      <h3>ジャンル</h3>
+      <ul id="genres" class="bars"></ul>
+    </section>
+
+    <section class="card">
+      <h3>ソース</h3>
+      <ul id="sources" class="bars"></ul>
+    </section>
+
+    <section class="card wide">
+      <h3>アルバムとジャケット</h3>
+      <ul id="albums" class="albums"></ul>
+    </section>
+
+    <section class="card wide">
+      <h3>曜日と時間帯</h3>
+      <div class="heat-scroll"><div id="heatmap" class="heatmap"></div></div>
+      <p class="legend muted"><span>少ない</span><i class="h1"></i><i class="h2"></i><i class="h3"></i><i class="h4"></i><i class="h5"></i><span>多い</span></p>
+    </section>
+  </div>
+
+  <section class="card wide">
+    <h3>最近の再生</h3>
+    <ol id="recent" class="recent"></ol>
+  </section>
+
+  <section class="card wide" id="export">
+    <h3>SNS 向けに書き出す</h3>
+    <p class="muted">表示中の期間を、Instagram の大きさの画像や動画にします。作成は、このブラウザの中で行います。</p>
+    <div class="export">
+      <form id="export-form">
+        <label>大きさ
+          <select id="ex-format">
+            <option value="story">ストーリーズ / リール (9:16)</option>
+            <option value="portrait">フィード 縦長 (4:5)</option>
+            <option value="square">フィード 正方形 (1:1)</option>
+          </select>
+        </label>
+        <label>内容
+          <select id="ex-template">
+            <option value="summary">まとめ</option>
+            <option value="tracks">よく聴いた曲</option>
+            <option value="artists">よく聴いたアーティスト</option>
+            <option value="genres">ジャンル</option>
+            <option value="covers">ジャケット</option>
+          </select>
+        </label>
+        <label>動画の長さ
+          <select id="ex-length">
+            <option value="6">6 秒</option>
+            <option value="10" selected>10 秒</option>
+            <option value="15">15 秒</option>
+          </select>
+        </label>
+        <div class="actions">
+          <button id="ex-image" type="button" class="primary">画像を作る (PNG)</button>
+          <button id="ex-video" type="button" class="primary">動画を作る (MP4)</button>
+        </div>
+        <progress id="ex-progress" max="1" value="0" hidden></progress>
+        <p id="ex-status" class="muted" role="status"></p>
+        <div id="ex-result" class="actions" hidden>
+          <a id="ex-download" class="button">保存する</a>
+          <button id="ex-share" type="button" hidden>共有する (Instagram など)</button>
+        </div>
+      </form>
+      <div class="preview">
+        <canvas id="ex-canvas" width="1080" height="1920" role="img" aria-label="書き出しのプレビュー"></canvas>
+        <video id="ex-player" controls playsinline loop muted hidden></video>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="muted">ジャンルとジャケット画像の一部は iTunes Search API から取得しています。</footer>
+<div id="tip" class="tip" role="tooltip" hidden></div>
+
+<script src="/static/mp4.js"></script>
+<script src="/static/export.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

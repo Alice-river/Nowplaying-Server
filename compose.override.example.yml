@@ -1,0 +1,14 @@
+# 別の Docker ネットワーク (VPN の経路があるネットワークなど) に固定の IP で参加させる例。
+# compose.override.yml という名前でコピーすると、docker compose が自動で読み込む。
+# 参加させたネットワークからは、受信用 (8000) と閲覧用 (8001) の両方に届く。
+services:
+  app:
+    networks:
+      default: {}
+      vpn_net:
+        ipv4_address: 10.10.0.40
+
+networks:
+  vpn_net:
+    external: true
+    name: your_vpn_network

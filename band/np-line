@@ -1,0 +1,135 @@
+#!/usr/bin/python3
+"""tmux の下の帯に出す 1 行を作る。使い方: np-line <端末の幅>
+
+サーバの NowPlaying (/state) を読み、tmux の書式つきの 1 行を出力する。
+曲名などは他人が付けた文字列なので、制御文字を取り除き、tmux の書式に使われる # を無効にしてから出す。
+"""
+import json
+import os
+import re
+import sys
+import unicodedata
+import urllib.request
+
+URL = os.environ.get("NP_STATE_URL", "http://172.17.0.1:8190/state")
+
+FG = "#cdd6f4"
+DIM = "#7f849c"
+NOTE = "#f5c2e7"
+PLAY = "#a6e3a1"
+PAUSE = "#f9e2af"
+BAR = "#cba6f7"
+
+UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f  ‎‏‪-‮⁦-⁩﻿]")
+
+
+def clean(text):
+    return UNSAFE.sub("", text if isinstance(text, str) else "")
+
+
+def esc(text):
+    # tmux はこの出力の中の #[ ... ] を書式として解釈する。# を ## にして、ただの文字にする
+    return text.replace("#", "##")
+
+
+def cell(ch):
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else (0 if unicodedata.combining(ch) else 1)
+
+
+def width(text):
+    return sum(cell(c) for c in text)
+
+
+def fit(text, limit):
+    """表示幅が limit に収まるように、末尾を … で切る (全角は 2 桁で数える)。"""
+    if limit <= 0:
+        return ""
+    if width(text) <= limit:
+        return text
+    out, used = "", 0
+    for ch in text:
+        w = cell(ch)
+        if used + w > limit - 1:
+            break
+        out += ch
+        used += w
+    return out + "…"
+
+
+def clock(sec):
+    sec = max(0, int(sec))
+    return f"{sec // 60:02d}:{sec % 60:02d}"
+
+
+def fetch():
+    with urllib.request.urlopen(URL, timeout=0.8) as res:
+        return json.load(res)
+
+
+def line(total):
+    try:
+        s = fetch()
+    except Exception:
+        return f"#[fg={DIM}] ♪ NowPlaying に接続できません"
+
+    title = clean(s.get("title", ""))
+    artist = clean(s.get("artist", ""))
+    source = clean(s.get("source", ""))
+    state = s.get("state", 2)
+    if state == 2 or not (title or artist):
+        return f"#[fg={DIM}] ♪ 再生中の曲はありません"
+
+    position = int(s.get("position") or 0)
+    duration = int(s.get("duration") or 0)
+    icon_color, icon = (PLAY, "▶") if state == 0 else (PAUSE, "‖")
+
+    # 幅が足りないときは、取得元、進行バー、時間の順に省く
+    show_source = bool(source) and total >= 100
+    show_bar = duration > 0 and total >= 80
+    show_time = duration > 0 and total >= 60
+    bar_width = 14
+
+    def fixed():
+        n = 1 + 2 + 2  # 左の余白、♪、アイコン
+        if show_time:
+            n += 1 + 11  # " 01:23/03:45"
+        if show_bar:
+            n += 1 + bar_width
+        if show_source:
+            n += 2 + width(source)
+        return n + 2  # 曲名の前後のすきま
+
+    room = max(8, total - fixed() - 1)
+    t_text, a_text = title, artist
+    if t_text and a_text:
+        t_limit = max(8, room * 6 // 10)
+        a_limit = max(0, room - min(width(t_text), t_limit) - 2)
+        t_text = fit(t_text, t_limit)
+        a_text = fit(a_text, a_limit) if a_limit >= 6 else ""
+    else:
+        t_text = fit(t_text or a_text, room)
+        a_text = ""
+
+    out = [f"#[fg={NOTE}] ♪ ", f"#[fg={icon_color}]{icon} "]
+    out.append(f"#[fg={FG},bold]{esc(t_text)}")
+    if a_text:
+        out.append(f"#[nobold,fg={DIM}]  {esc(a_text)}")
+    used = fixed() - 2 + width(t_text) + (2 + width(a_text) if a_text else 0) + 2
+
+    if show_time:
+        out.append(f"#[nobold,fg={FG}] {clock(position)}/{clock(duration)}")
+    if show_bar:
+        done = min(bar_width - 1, int(position / duration * bar_width)) if duration else 0
+        out.append(f"#[fg={BAR}] {'━' * done}●#[fg={DIM}]{'─' * (bar_width - 1 - done)}")
+    if show_source:
+        pad = max(1, total - used)
+        out.append(f"#[fg={DIM}]{' ' * pad}{esc(source)} ")
+    return "".join(out)
+
+
+if __name__ == "__main__":
+    try:
+        columns = int(sys.argv[1]) if len(sys.argv) > 1 else 120
+    except ValueError:
+        columns = 120
+    print(line(max(20, columns)))

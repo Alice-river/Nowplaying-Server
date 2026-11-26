@@ -1,0 +1,37 @@
+name: nowplaying
+
+services:
+  app:
+    build: ./app
+    container_name: nowplaying
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Tokyo
+      # 集計で使う時差 (時間)
+      TZ_OFFSET_HOURS: ${TZ_OFFSET_HOURS:-9}
+      # ジャンルの取得先。off にすると、曲名を外へ送らない
+      GENRE_LOOKUP: ${GENRE_LOOKUP:-itunes}
+      ITUNES_COUNTRY: ${ITUNES_COUNTRY:-JP}
+      ITUNES_LANG: ${ITUNES_LANG:-ja_jp}
+    ports:
+      # 受信用 (Agent が送る先)。認証が無いので、インターネットには出さない
+      - "${INGEST_BIND:-127.0.0.1:8000}:8000"
+      # 閲覧用 (読み取りのみ)。リバースプロキシやトンネルから、ここへつなぐ
+      - "${PUBLIC_BIND:-127.0.0.1:8190}:8001"
+    volumes:
+      # 記録とジャケット画像。コンテナのユーザー (uid 10001) が書けるようにしておく
+      - ./data:/data:Z
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 192m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=3); u.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
