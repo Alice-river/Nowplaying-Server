@@ -182,7 +182,7 @@ footer { margin-top: 24px; }
 .player-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.4; }
 .player-text > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .player-extra { grid-area: extra; display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; }
-#player-status { text-align: right; line-height: 1.3; }
+#player-status { text-align: right; line-height: 1.35; font-size: 12px; min-width: 0; }
 .icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: transparent; }
 .icon:hover { background: var(--heat-0); }
 .icon svg { width: 24px; height: 24px; fill: currentColor; }
@@ -190,12 +190,12 @@ footer { margin-top: 24px; }
 .icon.main svg { width: 34px; height: 34px; }
 .icon.main .icon-pause, .icon.main.playing .icon-play { display: none; }
 .icon.main.playing .icon-pause { display: block; }
-/* 操作できないときは、曲の情報だけを出す */
-.player.no-control .icon, .player.no-control #player-status { display: none; }
+/* 操作できないときも、ボタンは薄くして残す (押すと理由を出す) */
+.player.no-control .icon { opacity: 0.38; cursor: default; }
+.player.no-control .icon:hover { background: transparent; }
 @media (max-width: 720px) {
   .player-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "track controls" "extra extra"; gap: 4px 8px; }
   .player-track { justify-content: flex-start; }
   .player-time { display: none; }
-  .player.no-control .player-row { grid-template-areas: "track controls"; }
-  .player.no-control .player-extra { display: none; }
+  #player-status { flex: 1; }
 }

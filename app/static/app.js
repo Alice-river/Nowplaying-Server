@@ -273,7 +273,8 @@ function drawRecent(items) {
 }
 
 // ---- 画面の下の、再生中の曲と操作 ----
-// 操作ボタンは、ログインを確かめられて、操作を受け付ける PC があるときだけ出す
+// 操作ボタンはいつも出す。使えるのは、ログインを確かめられて、操作を受け付ける PC があるときだけ。
+// 使えないときは薄く表示して、押されたら理由を出す
 const REMOTE_ERRORS = {
   'no agent': '操作を受け付けている PC がありません。',
   disabled: 'PC の Agent で、操作の受け付けがオフになっています。',
@@ -284,7 +285,7 @@ const REMOTE_ERRORS = {
   timeout: 'PC から返事がありません。',
 };
 let playback = null; // 直近の再生状態と、受け取った時刻
-let canControl = false;
+let remote = null; // 操作できるかどうかの、サーバの返事
 let statusTimer = null;
 
 function clock(seconds) {
@@ -293,6 +294,14 @@ function clock(seconds) {
   const minutes = Math.floor(total / 60) % 60;
   const rest = String(total % 60).padStart(2, '0');
   return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${rest}` : `${minutes}:${rest}`;
+}
+
+const canControl = () => !!remote && remote.available === true;
+
+function blockedReason() {
+  if (!remote) return '状態を確認できません。ページを再読み込みしてください。';
+  if (!remote.allowed) return 'ログインを確認できないため、このページからは操作できません。';
+  return 'PC の Agent で「サーバや Web からの操作を受け付ける」をオンにすると使えます。';
 }
 
 const isActive = (s) => !!s && s.state !== 2 && !!(s.title || s.artist);
@@ -310,13 +319,20 @@ function drawProgress() {
 function drawPlayer() {
   const s = playback;
   const active = isActive(s);
-  $('player').hidden = !active && !canControl;
-  $('player').classList.toggle('no-control', !canControl);
+  const usable = canControl();
+  $('player').classList.toggle('no-control', !usable);
+  for (const button of document.querySelectorAll('#player button')) {
+    button.setAttribute('aria-disabled', String(!usable));
+  }
   const playing = active && s.state === 0;
   const toggle = $('player-toggle');
   toggle.dataset.command = playing ? 'pause' : 'play';
   toggle.title = playing ? '停止' : '再生';
   toggle.setAttribute('aria-label', toggle.title);
+  for (const button of document.querySelectorAll('#player button')) {
+    const name = button.getAttribute('aria-label');
+    button.title = usable ? name : `${name} (${blockedReason()})`;
+  }
   toggle.classList.toggle('playing', playing);
   $('player-title').textContent = active ? s.title || s.artist : '再生中の曲はありません';
   $('player-title').title = $('player-title').textContent;
@@ -341,9 +357,9 @@ async function loadNow() {
 
 async function loadRemote() {
   try {
-    canControl = (await getJson('/api/control')).available === true;
+    remote = await getJson('/api/control');
   } catch {
-    canControl = false;
+    remote = null;
   }
   drawPlayer();
 }
@@ -356,6 +372,14 @@ function showStatus(text) {
 
 async function sendCommand(command) {
   showStatus('');
+  if (!canControl()) {
+    // 押した時点の状態を確かめ直してから、使えなければ理由を出す
+    await loadRemote();
+    if (!canControl()) {
+      showStatus(blockedReason());
+      return;
+    }
+  }
   try {
     const res = await fetch('/api/control', {
       method: 'POST',
