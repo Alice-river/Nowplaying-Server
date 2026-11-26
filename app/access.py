@@ -69,6 +69,7 @@ class AccessVerifier:
         self.keys = {}
         self.fetched_at = None  # 最後に取得した時刻 (成功)
         self.tried_at = None  # 最後に取得を試みた時刻
+        self.loading = asyncio.Lock()  # 鍵を取りに行くのは、同時に 1 つだけ。ほかは終わるのを待つ
 
     @property
     def enabled(self):
@@ -90,13 +91,18 @@ class AccessVerifier:
             raise Denied("cannot load the signing keys") from e
         self.keys, self.fetched_at = keys, self.tried_at
 
+    def _outdated(self, kid):
+        return kid not in self.keys or self.fetched_at is None or self.clock() - self.fetched_at > CACHE_SECONDS
+
     async def _key(self, kid):
-        now = self.clock()
-        stale = self.fetched_at is None or now - self.fetched_at > CACHE_SECONDS
-        # 知らない鍵のトークンを送りつけられても、取得は 1 分に 1 回まで
-        if (stale or kid not in self.keys) and (self.tried_at is None or now - self.tried_at >= RETRY_SECONDS):
-            await self._refresh()
-        if kid not in self.keys or self.fetched_at is None or now - self.fetched_at > 24 * 3600:
+        if self._outdated(kid):
+            async with self.loading:
+                # 待っているあいだに取れていれば、取り直さない。
+                # 知らない鍵のトークンを送りつけられても、取得は 1 分に 1 回まで
+                now = self.clock()
+                if self._outdated(kid) and (self.tried_at is None or now - self.tried_at >= RETRY_SECONDS):
+                    await self._refresh()
+        if kid not in self.keys or self.fetched_at is None or self.clock() - self.fetched_at > 24 * 3600:
             raise Denied("unknown signing key")
         return self.keys[kid]
 

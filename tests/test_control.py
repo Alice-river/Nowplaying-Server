@@ -6,12 +6,14 @@ import json
 import os
 import random
 import sys
+import time
 import unittest
 
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(here, "..", "app"))
 
 from access import SHA256_PREFIX, AccessVerifier, Denied  # noqa: E402
+from enrich import FetchError  # noqa: E402
 from remote import Busy, NoAgent, Remote  # noqa: E402
 
 # ---- 試験用の鍵とトークン (その場で作る) ----
@@ -125,6 +127,40 @@ class AccessTest(unittest.TestCase):
             self.check(token(kid="zzz"), verifier)
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0], f"https://{TEAM}/cdn-cgi/access/certs")
+
+    def test_requests_arriving_while_keys_are_loading_wait_for_them(self):
+        # 起動直後は、鍵を取りに行っているあいだに次の確認が届く。それも断らずに、鍵を待つ
+        calls = []
+
+        def slow(url, limit):
+            time.sleep(0.2)
+            return certs(calls)(url, limit)
+
+        verifier = AccessVerifier(TEAM, AUD, fetcher=slow, clock=lambda: NOW)
+
+        async def go():
+            return await asyncio.gather(*[verifier.verify(token()) for _ in range(5)], return_exceptions=True)
+
+        results = asyncio.run(go())
+        self.assertEqual([r for r in results if isinstance(r, Exception)], [])
+        self.assertEqual(len(calls), 1)
+
+    def test_waiting_requests_do_not_repeat_a_failed_load(self):
+        calls = []
+
+        def broken(url, limit):
+            calls.append(url)
+            time.sleep(0.1)
+            raise FetchError("HTTP 500")
+
+        verifier = AccessVerifier(TEAM, AUD, fetcher=broken, clock=lambda: NOW)
+
+        async def go():
+            return await asyncio.gather(*[verifier.verify(token()) for _ in range(4)], return_exceptions=True)
+
+        results = asyncio.run(go())
+        self.assertTrue(all(isinstance(r, Denied) for r in results), results)
+        self.assertEqual(len(calls), 1)
 
 
 class Agent:
