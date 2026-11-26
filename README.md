@@ -102,6 +102,21 @@ docker run --rm -i --network none --memory 1g -v "$PWD/data":/data nowplaying-ap
 - 曲の長さは履歴に無いので、取り込んだ再生は 30 秒以上を 1 回と数えます。ジャンルとジャケットは後から順に調べます (1 曲 4 秒ほど)。
 - 取り込んだあとも Spotify を二重に数えないように、Agent の「Spotify は統計に記録しない」をオンにしてください (Agent は `record: false` を付けて送り、サーバは表示と操作にだけ使います)。以後の Spotify の分は、新しい履歴を取り寄せて取り込みます。
 
+## Apple Music の再生履歴の取り込み
+
+[Apple のデータとプライバシー](https://privacy.apple.com/)で「Apple Media Services 情報」のコピーを取り寄せると、届く ZIP を記録に足せます。
+
+```bash
+# 件数を調べるだけ (何も変えない)。取り込むときは --dry-run を外す
+docker run --rm -i --network none --memory 1g -v "$PWD/data":/data nowplaying-app python importer.py --dry-run - < Apple_Media_Services.zip
+```
+
+- **実際に取り寄せたファイルでは未確認です。** Apple は列の説明を公開していないので、公開されている解析プログラムに合わせています。必要な列が無いときは、ファイルにある列の名前を出して止まります。先に `--dry-run` で件数を確かめてください。
+- 再生は `Apple Music Play Activity.csv` の、再生の終わり (`PLAY_END`) の記録を数えます。ソースは「Apple Music」です。
+- このファイルにアーティスト名が無い場合は、同じ取り寄せの中のライブラリと再生の一覧から調べます。1 人に決まらない再生は取り込まず、件数を「アーティストが分からない」に出します。
+- 記録するのは、曲名、アーティスト、アルバム、時刻、聴いた長さ、曲の長さだけです。
+- 同じ再生は 1 回だけです。Agent が記録した時間と半分より多く重なる再生も取り込みません。
+
 ## Last.fm から定期的に取り込む (任意)
 
 [Last.fm](https://www.last.fm/) に Spotify などを連携すると、どの端末で聴いた曲も Last.fm に記録されます。このサーバは、それを API で 5 分ごとに取り込めます。

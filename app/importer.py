@@ -1,15 +1,17 @@
-"""Spotify から取り寄せた再生履歴を、記録に取り込む (Last.fm からの取得 lastfm.py も、ここを通して足す)。
+"""Spotify や Apple Music から取り寄せた再生履歴を、記録に取り込む (Last.fm からの取得 lastfm.py も、ここを通して足す)。
 
 使い方 (データのあるサーバで):
-  python importer.py [--dry-run] [--include-private] [--data /data] <ZIP か JSON> ...
-  「-」を指定すると、標準入力の ZIP か JSON を読む。
+  python importer.py [--dry-run] [--include-private] [--data /data] <ZIP か JSON か CSV> ...
+  「-」を指定すると、標準入力の ZIP か JSON か CSV を読む。
 
-対応する形式 (どちらも、時刻は再生が「終わった」時刻で UTC)
-  拡張ストリーミング履歴   Streaming_History_Audio_*.json、endsong_*.json   (ts, ms_played)
-  アカウントデータ         StreamingHistory_music_*.json、StreamingHistory*.json   (endTime は分まで, msPlayed)
+対応する形式
+  Apple Music             Apple Music Play Activity.csv と、アーティストを調べるためのファイル (apple.py)
+  Spotify (どちらも、時刻は再生が「終わった」時刻で UTC)
+    拡張ストリーミング履歴   Streaming_History_Audio_*.json、endsong_*.json   (ts, ms_played)
+    アカウントデータ         StreamingHistory_music_*.json、StreamingHistory*.json   (endTime は分まで, msPlayed)
 
 取り込まないもの
-  曲名やアーティスト名の無いもの (ポッドキャストなど)、1 秒未満、プライベートセッション (指定で含められる)、
+  曲名やアーティスト名の無いもの (ポッドキャストなど)、1 秒未満、プライベートセッション (Spotify。指定で含められる)、
   すでに取り込んだもの、Agent が記録した時間と半分より多く重なるもの (二重に数えないため)。
 曲、アーティスト、アルバム、時刻、聴いた長さ以外の項目 (IP アドレスなど) は保存しない。
 """
@@ -26,14 +28,18 @@ import sqlite3
 import sys
 import zipfile
 
+import apple
 from clean import clean_text
 from store import SCHEMA, Store, track_key
 
 SOURCE = "Spotify"
+APPLE = "apple"  # Apple から取り寄せた履歴
+APPLE_SOURCE = "Apple Music"
 ESTIMATE = "lastfm"  # 聴いた長さが推定の取り込み
 MEMBER_RE = re.compile(
     r"(^|/)(Streaming_History_Audio[^/]*|endsong[^/]*|StreamingHistory(_music)?_?\d*)\.json$", re.IGNORECASE
 )
+ZIP_MAGIC = b"PK\x03\x04"
 MIN_MS = 1000
 MAX_MS = 24 * 3600 * 1000
 MAX_MEMBER_BYTES = 200 * 1024 * 1024
@@ -43,7 +49,8 @@ SAME_PLAY_LENGTH = 5
 BATCH = 500
 OLDEST = dt.datetime(2006, 1, 1, tzinfo=dt.timezone.utc).timestamp()
 
-Entry = collections.namedtuple("Entry", "start end title artist album format")
+# duration は曲の長さ (秒)。分からなければ 0
+Entry = collections.namedtuple("Entry", "start end title artist album format duration", defaults=(0,))
 
 
 class ImportFailed(Exception):
@@ -52,7 +59,7 @@ class ImportFailed(Exception):
 
 def documents(name, data):
     """(ファイル名, JSON の中身) を返す。ZIP なら、対応する名前の中身だけ。"""
-    if data[:4] == b"PK\x03\x04":
+    if data[:4] == ZIP_MAGIC:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 members = [m for m in archive.infolist() if MEMBER_RE.search(m.filename)]
@@ -114,6 +121,20 @@ def parse(item, include_private=False, now=None):
     return Entry(end - ms / 1000, end, title, artist, album, kind), None
 
 
+def apple_entry(play, now=None):
+    """Apple の再生 1 件を確かめる。(Entry, None) か (None, 取り込まない理由) を返す。"""
+    if play.ms > MAX_MS:
+        return None, "invalid"
+    if play.ms < MIN_MS:
+        return None, "too_short"
+    end = play.start + play.ms / 1000
+    now = dt.datetime.now(dt.timezone.utc).timestamp() if now is None else now
+    if not OLDEST <= end <= now + 86400:
+        return None, "invalid"
+    duration = play.media_ms / 1000 if play.media_ms <= MAX_MS else 0
+    return Entry(play.start, end, play.title, play.artist, play.album, APPLE, duration), None
+
+
 class Spans:
     """重なりをまとめた時間の区間。ある区間と、何秒重なるかを調べる。"""
 
@@ -141,21 +162,27 @@ def entry_key(entry):
     if entry.format == ESTIMATE:
         # Last.fm は聴いた長さが推定で、取り直すと変わることがあるので、開始時刻と曲で見分ける
         text = f"{ESTIMATE}|{entry.start:.0f}|{track_key(entry.title, entry.artist)}"
+    elif entry.format == APPLE:
+        # アーティストは調べて決めるので、取り直すと変わることがある。開始時刻と曲名と長さで見分ける
+        text = f"{APPLE}|{entry.start:.0f}|{track_key(entry.title, '')}|{(entry.end - entry.start) * 1000:.0f}"
     else:
         text = f"{entry.end:.0f}|{track_key(entry.title, entry.artist)}|{(entry.end - entry.start) * 1000:.0f}"
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
 
 
-def overlapping_imports(store, entry, formats=None):
+def overlapping_imports(store, entry, formats=None, track_id=None):
     """この再生と時間が重なる、取り込み済みの再生。短いほうの半分より多く重なるものを返す。"""
     rows = store.db.execute(
-        "SELECT p.id, p.started_at, p.updated_at, i.format FROM plays p JOIN imports i ON i.play_id = p.id "
+        "SELECT p.id, p.track_id, p.started_at, p.updated_at, i.format FROM plays p "
+        "JOIN imports i ON i.play_id = p.id "
         "WHERE p.lhour BETWEEN ? AND ? AND p.started_at < ? AND p.updated_at > ?",
         (store.lhour(entry.start) - 25, store.lhour(entry.end), entry.end, entry.start),
     ).fetchall()
     found = []
     for row in rows:
         if formats and row["format"] not in formats:
+            continue
+        if track_id is not None and row["track_id"] != track_id:
             continue
         shared = min(entry.end, row["updated_at"]) - max(entry.start, row["started_at"])
         if shared > min(entry.end - entry.start, row["updated_at"] - row["started_at"]) / 2:
@@ -180,7 +207,9 @@ def import_entries(store, entries, source=SOURCE):
         )
     )
     # 情報の多い拡張の履歴を先に入れ、同じ再生がアカウントデータにもあれば、後のほうを捨てる
-    ordered = sorted(entries, key=lambda e: (e.format != "extended", e.end))
+    # Apple の履歴で同じ再生の記録が重なるときは、長いほうを残す
+    ordered = sorted(
+        entries, key=lambda e: (e.format != "extended", e.start - e.end if e.format == APPLE else 0, e.end))
     for first in range(0, len(ordered), BATCH):
         store.db.execute("BEGIN IMMEDIATE")
         try:
@@ -203,7 +232,11 @@ def _import_one(store, live, entry, result, source):
     # 推定 (Last.fm) は、ほかの取り込みと同じ時間なら足さない。時間で比べるので、曲名の表記が違ってもよい
     if entry.format == ESTIMATE and overlapping_imports(store, entry):
         return "already_imported"
-    row = store.db.execute("SELECT id FROM tracks WHERE key=?", (track_key(entry.title, entry.artist),)).fetchone()
+    row = store.db.execute(
+        "SELECT id, duration FROM tracks WHERE key=?", (track_key(entry.title, entry.artist),)
+    ).fetchone()
+    if entry.format == APPLE and row and overlapping_imports(store, entry, (APPLE,), row["id"]):
+        return "duplicate"
     if row and store.db.execute(
         "SELECT 1 FROM plays p JOIN imports i ON i.play_id = p.id WHERE p.track_id=? AND i.format<>? "
         "AND ABS(p.updated_at - ?) <= ? AND ABS(p.seconds - ?) <= ?",
@@ -211,12 +244,16 @@ def _import_one(store, live, entry, result, source):
     ).fetchone():
         return "already_imported"
     if entry.format != ESTIMATE:
-        # 取り寄せた履歴は実際の長さなので、同じ時間の推定と入れ替える
-        for play_id in overlapping_imports(store, entry, (ESTIMATE,)):
+        # 取り寄せた履歴は実際の長さなので、同じ時間の推定と入れ替える。
+        # 推定は Spotify の分なので、Apple の履歴は、同じ曲の推定とだけ入れ替える
+        same_track = (row["id"] if row else 0) if entry.format == APPLE else None
+        for play_id in overlapping_imports(store, entry, (ESTIMATE,), same_track):
             delete_imported(store, play_id)
             result["replaced"] += 1
-    track_id = store.upsert_track(entry.title, entry.artist, entry.album, 0, entry.end)
-    play_id = store.new_play(track_id, source, entry.start)
+    # 曲の長さは、まだ分からない曲にだけ入れる
+    duration = 0 if row and row["duration"] else entry.duration
+    track_id = store.upsert_track(entry.title, entry.artist, entry.album, duration, entry.end)
+    play_id = store.new_play(track_id, APPLE_SOURCE if entry.format == APPLE else source, entry.start)
     store.add_listen_rows(play_id, entry.start, entry.end)
     store.db.execute("INSERT INTO imports (key, play_id, format) VALUES (?,?,?)", (key, play_id, entry.format))
     result["seconds"] += length
@@ -225,6 +262,7 @@ def _import_one(store, live, entry, result, source):
 
 def read_files(paths, include_private=False, stdin=None):
     entries, skipped, used = [], collections.Counter(), []
+    history = apple.History()
     for path in paths:
         if path == "-":
             data = (stdin or sys.stdin.buffer).read()
@@ -234,6 +272,13 @@ def read_files(paths, include_private=False, stdin=None):
                     data = f.read()
             except OSError as e:
                 raise ImportFailed(f"{path}: 開けません ({e.strerror})") from e
+        try:
+            if data[:4] == ZIP_MAGIC:
+                history.add_zip(data, path)
+            elif history.add_file(path, data):
+                continue
+        except apple.Unreadable as e:
+            raise ImportFailed(str(e)) from e
         for name, items in documents(path, data):
             used.append((name, len(items)))
             for item in items:
@@ -242,19 +287,31 @@ def read_files(paths, include_private=False, stdin=None):
                     entries.append(entry)
                 else:
                     skipped[reason] += 1
-    return entries, skipped, used
+    # Apple のファイルは、全部を読んでからアーティストを調べる (別々のファイルに分かれているため)
+    try:
+        plays = history.plays()
+    except apple.Unreadable as e:
+        raise ImportFailed(str(e)) from e
+    for play in plays:
+        entry, reason = apple_entry(play)
+        if entry:
+            entries.append(entry)
+        else:
+            skipped[reason] += 1
+    return entries, skipped + history.skipped, used + history.used
 
 
 LABELS = {
     "imported": "取り込む", "already_imported": "すでに取り込み済み", "already_recorded": "Agent の記録と重なる",
     "not_music": "曲でない (曲名なし)", "too_short": "1 秒未満", "private": "プライベートセッション",
     "invalid": "内容が正しくない", "unknown": "知らない形式",
+    "event": "再生の終わり以外の記録", "no_artist": "アーティストが分からない", "duplicate": "同じ再生の重複",
 }
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Spotify の再生履歴を取り込む")
-    parser.add_argument("files", nargs="+", help="ZIP か JSON。- は標準入力")
+    parser = argparse.ArgumentParser(description="Spotify や Apple Music の再生履歴を取り込む")
+    parser.add_argument("files", nargs="+", help="ZIP、JSON、CSV。- は標準入力")
     parser.add_argument("--data", default=os.environ.get("DATA_DIR", "/data"), help="データのフォルダ")
     parser.add_argument("--dry-run", action="store_true", help="件数を調べるだけで、何も変えない")
     parser.add_argument("--include-private", action="store_true", help="プライベートセッションの再生も取り込む")
@@ -271,6 +328,9 @@ def main(argv=None):
         return 1
     if not entries:
         print("取り込める再生履歴がありませんでした。読んだファイル:", used or "なし", file=sys.stderr)
+        for reason, label in LABELS.items():
+            if skipped[reason]:
+                print(f"  {label}: {skipped[reason]} 件", file=sys.stderr)
         return 1
     if args.dry_run:
         # 本物は読むだけにして、写しに取り込んで数える
