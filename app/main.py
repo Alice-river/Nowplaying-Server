@@ -13,14 +13,16 @@ Windows の Agent から再生中の情報を受け取り、聴いた時間を�
   両方  GET /state, GET /healthz
 """
 import asyncio
+import hashlib
 import json
 import logging
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import stats
@@ -272,9 +274,23 @@ async def cover(name: str):
     return FileResponse(path, media_type=kind)
 
 
+def versioned_index(folder=STATIC_DIR):
+    """index.html の JS と CSS の URL に、中身から作った版を付ける。
+
+    CDN (Cloudflare) やブラウザが古い JS や CSS を何時間も持ち続けても、中身が変われば URL が変わるので、
+    新しいページに古いファイルが組み合わさらない。
+    """
+    def stamp(match):
+        with open(os.path.join(folder, match[1]), "rb") as f:
+            return f"/static/{match[1]}?v={hashlib.sha256(f.read()).hexdigest()[:12]}"
+
+    with open(os.path.join(folder, "index.html"), encoding="utf-8") as f:
+        return re.sub(r"/static/([A-Za-z0-9_-]+\.(?:js|css))", stamp, f.read())
+
+
 @app.api_route("/", methods=["GET", "HEAD"])
 async def index():
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"), media_type="text/html; charset=utf-8")
+    return HTMLResponse(versioned_index())
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

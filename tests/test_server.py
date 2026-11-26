@@ -68,5 +68,30 @@ class ReceiveTest(unittest.TestCase):
         self.assertEqual(main.snapshot()["title"], "t")
 
 
+@unittest.skipIf(main is None, "fastapi is not installed")
+class IndexTest(unittest.TestCase):
+    def test_static_urls_change_with_content(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def put(name, text):
+                with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+
+            put("index.html", '<link href="/static/style.css"><script src="/static/app.js"></script>')
+            put("style.css", "a{}")
+            put("app.js", "1")
+            first = main.versioned_index(folder)
+            self.assertRegex(first, r'href="/static/style\.css\?v=[0-9a-f]{12}"')
+            self.assertRegex(first, r'src="/static/app\.js\?v=[0-9a-f]{12}"')
+            put("app.js", "2")
+            second = main.versioned_index(folder)
+            self.assertEqual(first.split("<script")[0], second.split("<script")[0])
+            self.assertNotEqual(first, second)
+
+    def test_every_asset_of_the_real_page_is_versioned(self):
+        page = main.versioned_index()
+        self.assertNotRegex(page, r'/static/[A-Za-z0-9_-]+\.(?:js|css)"')
+        self.assertEqual(page.count("?v="), 4)
+
+
 if __name__ == "__main__":
     unittest.main()
