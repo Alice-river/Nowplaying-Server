@@ -95,6 +95,22 @@
     <p class="muted">表示中の期間を、Instagram の大きさの画像や動画にします。作成は、このブラウザの中で行います。</p>
     <div class="export">
       <form id="export-form">
+        <fieldset>
+          <legend>作るもの</legend>
+          <div class="segmented choice">
+            <label><input type="radio" name="ex-mode" value="image" checked><span>画像 (PNG)</span></label>
+            <label><input type="radio" name="ex-mode" value="video"><span>動画 (MP4)</span></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>内容</legend>
+          <p id="ex-hint" class="muted"></p>
+          <div id="ex-topics" class="chips"></div>
+          <div id="ex-bulk" class="actions" hidden>
+            <button id="ex-all" type="button" class="small">すべて選ぶ</button>
+            <button id="ex-none" type="button" class="small">選び直す</button>
+          </div>
+        </fieldset>
         <label>大きさ
           <select id="ex-format">
             <option value="story">ストーリーズ / リール (9:16)</option>
@@ -102,25 +118,17 @@
             <option value="square">フィード 正方形 (1:1)</option>
           </select>
         </label>
-        <label>内容
-          <select id="ex-template">
-            <option value="summary">まとめ</option>
-            <option value="tracks">よく聴いた曲</option>
-            <option value="artists">よく聴いたアーティスト</option>
-            <option value="genres">ジャンル</option>
-            <option value="covers">ジャケット</option>
-          </select>
-        </label>
-        <label>動画の長さ
+        <label id="ex-length-row" hidden>1 つの内容を映す時間
           <select id="ex-length">
-            <option value="6">6 秒</option>
-            <option value="10" selected>10 秒</option>
-            <option value="15">15 秒</option>
+            <option value="4">4 秒</option>
+            <option value="5" selected>5 秒</option>
+            <option value="7">7 秒</option>
+            <option value="10">10 秒</option>
           </select>
         </label>
+        <p id="ex-total" class="muted" hidden></p>
         <div class="actions">
-          <button id="ex-image" type="button" class="primary">画像を作る (PNG)</button>
-          <button id="ex-video" type="button" class="primary">動画を作る (MP4)</button>
+          <button id="ex-make" type="button" class="primary">画像を作る</button>
         </div>
         <progress id="ex-progress" max="1" value="0" hidden></progress>
         <p id="ex-status" class="muted" role="status"></p>
@@ -132,6 +140,11 @@
       <div class="preview">
         <canvas id="ex-canvas" width="1080" height="1920" role="img" aria-label="書き出しのプレビュー"></canvas>
         <video id="ex-player" controls playsinline loop muted hidden></video>
+        <div id="ex-pager" class="pager" hidden>
+          <button id="ex-prev" type="button" class="small" aria-label="前の場面">‹</button>
+          <span id="ex-page" class="muted" aria-live="polite"></span>
+          <button id="ex-next" type="button" class="small" aria-label="次の場面">›</button>
+        </div>
       </div>
     </div>
   </section>

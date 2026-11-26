@@ -147,7 +147,27 @@ ol, ul { list-style: none; margin: 0; padding: 0; }
 #export-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-2); }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 progress { width: 100%; accent-color: var(--series); }
-.preview { display: flex; justify-content: center; align-items: flex-start; }
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+legend { padding: 0; margin-bottom: 4px; font-size: 13px; color: var(--text-2); }
+fieldset p { margin: 0 0 8px; }
+fieldset .actions { margin-top: 8px; }
+.small { min-height: 32px; padding: 3px 12px; font-size: 13px; }
+/* 画像か動画か、内容の選択: 本物の入力欄を残して、見た目だけ札にする */
+#export-form .choice label, #export-form .chips label { position: relative; display: block; flex-direction: row; gap: 0; cursor: pointer; }
+.choice input, .chips input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.choice { width: max-content; max-width: 100%; }
+.choice span { display: block; padding: 7px 14px; }
+.choice input:checked + span { background: var(--text); color: var(--page); font-weight: 600; }
+.choice input:focus-visible + span { outline: 2px solid var(--series); outline-offset: -2px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chips span { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 5px 14px; border: 1px solid var(--axis); border-radius: 999px; color: var(--text); font-size: 14px; }
+.chips input:checked + span { background: var(--series); border-color: var(--series); color: #fff; font-weight: 600; }
+.chips input:checked + span b { display: grid; place-items: center; min-width: 20px; height: 20px; border-radius: 10px; background: #fff; color: #0b0b0b; font-size: 12px; }
+.chips b:empty { display: none !important; }
+.chips input:focus-visible + span { outline: 2px solid var(--series); outline-offset: 2px; }
+.chips input:disabled + span { opacity: 0.4; cursor: default; }
+.pager { display: flex; align-items: center; gap: 12px; }
+.preview { display: flex; flex-direction: column; justify-content: flex-start; align-items: center; gap: 8px; }
 .preview canvas, .preview video { max-width: 100%; max-height: 70vh; width: auto; height: auto; border-radius: 12px; border: 1px solid var(--border); background: #000; }
 
 .tip { position: fixed; z-index: 10; pointer-events: none; background: var(--text); color: var(--page); border-radius: 6px; padding: 6px 10px; font-size: 12px; line-height: 1.4; max-width: 240px; }
