@@ -102,6 +102,23 @@ docker run --rm -i --network none --memory 1g -v "$PWD/data":/data nowplaying-ap
 - 曲の長さは履歴に無いので、取り込んだ再生は 30 秒以上を 1 回と数えます。ジャンルとジャケットは後から順に調べます (1 曲 4 秒ほど)。
 - 取り込んだあとも Spotify を二重に数えないように、Agent の「Spotify は統計に記録しない」をオンにしてください (Agent は `record: false` を付けて送り、サーバは表示と操作にだけ使います)。以後の Spotify の分は、新しい履歴を取り寄せて取り込みます。
 
+## SoundCloud の再生履歴の取り込み
+
+SoundCloud に個人データの開示を請求 (`dataprotection@soundcloud.com`) すると届く ZIP の、`play-history.csv` を記録に足せます。
+
+```bash
+# 件数を調べるだけ (何も変えない)
+docker run --rm -i --network none --memory 1g -v "$PWD/data":/data nowplaying-app python importer.py --dry-run - < play-history.csv
+# 取り込む (先に data をバックアップする。SoundCloud に問い合わせるので、ネットワークが必要)
+docker run --rm -i --memory 1g -v "$PWD/data":/data nowplaying-app python importer.py - < play-history.csv
+```
+
+- ファイルにあるのは、再生した時刻、曲名、曲の URL だけです。**聴いた長さは推定**で、次の再生が始まるまで (長くても 4 分) にします。
+- アーティストは、曲の公開情報にある**投稿者名**です。原曲のアーティストとは違うことがあります。**曲の URL が SoundCloud に送られます。** 削除や非公開で分からない曲は、URL にあるアカウント名にします。問い合わせない場合は `--no-lookup` を付けます。
+- 調べた結果は `data/soundcloud-tracks.json` に残します。途中で失敗しても何も取り込まず、もう一度実行すると続きから調べます。
+- SoundCloud が渡すのは、直近の約 1000 件だけです。同じ再生は 1 回だけなので、期間が重なるファイルを何度取り込んでも大丈夫です。
+- ほかの取り込みや Agent の記録と、時間が半分より多く重なる再生は取り込みません。
+
 ## Apple Music の再生履歴の取り込み
 
 [Apple のデータとプライバシー](https://privacy.apple.com/)で「Apple Media Services 情報」のコピーを取り寄せると、届く ZIP を記録に足せます。

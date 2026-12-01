@@ -1,11 +1,12 @@
-"""Spotify や Apple Music から取り寄せた再生履歴を、記録に取り込む (Last.fm からの取得 lastfm.py も、ここを通して足す)。
+"""Spotify、Apple Music、SoundCloud から取り寄せた再生履歴を、記録に取り込む (Last.fm からの取得 lastfm.py も、ここを通して足す)。
 
 使い方 (データのあるサーバで):
-  python importer.py [--dry-run] [--include-private] [--data /data] <ZIP か JSON か CSV> ...
+  python importer.py [--dry-run] [--include-private] [--no-lookup] [--data /data] <ZIP か JSON か CSV> ...
   「-」を指定すると、標準入力の ZIP か JSON か CSV を読む。
 
 対応する形式
   Apple Music             Apple Music Play Activity.csv と、アーティストを調べるためのファイル (apple.py)
+  SoundCloud              play-history.csv。長さは推定し、投稿者名は SoundCloud に問い合わせる (soundcloud.py)
   Spotify (どちらも、時刻は再生が「終わった」時刻で UTC)
     拡張ストリーミング履歴   Streaming_History_Audio_*.json、endsong_*.json   (ts, ms_played)
     アカウントデータ         StreamingHistory_music_*.json、StreamingHistory*.json   (endTime は分まで, msPlayed)
@@ -29,6 +30,7 @@ import sys
 import zipfile
 
 import apple
+import soundcloud
 from clean import clean_text
 from store import SCHEMA, Store, track_key
 
@@ -36,6 +38,10 @@ SOURCE = "Spotify"
 APPLE = "apple"  # Apple から取り寄せた履歴
 APPLE_SOURCE = "Apple Music"
 ESTIMATE = "lastfm"  # 聴いた長さが推定の取り込み
+SOUNDCLOUD = "soundcloud"  # SoundCloud から取り寄せた履歴 (長さは推定)
+SOURCES = {APPLE: APPLE_SOURCE, SOUNDCLOUD: "SoundCloud"}  # 形式でソース名が決まるもの
+# 実際の長さが分かる形式と、Last.fm。SoundCloud の推定は、これらと同じ時間なら足さない
+BEFORE_SOUNDCLOUD = ("extended", "basic", APPLE, ESTIMATE)
 MEMBER_RE = re.compile(
     r"(^|/)(Streaming_History_Audio[^/]*|endsong[^/]*|StreamingHistory(_music)?_?\d*)\.json$", re.IGNORECASE
 )
@@ -49,8 +55,8 @@ SAME_PLAY_LENGTH = 5
 BATCH = 500
 OLDEST = dt.datetime(2006, 1, 1, tzinfo=dt.timezone.utc).timestamp()
 
-# duration は曲の長さ (秒)。分からなければ 0
-Entry = collections.namedtuple("Entry", "start end title artist album format duration", defaults=(0,))
+# duration は曲の長さ (秒)。分からなければ 0。ref は曲のページの URL (SoundCloud)
+Entry = collections.namedtuple("Entry", "start end title artist album format duration ref", defaults=(0, ""))
 
 
 class ImportFailed(Exception):
@@ -135,6 +141,19 @@ def apple_entry(play, now=None):
     return Entry(play.start, end, play.title, play.artist, play.album, APPLE, duration), None
 
 
+def soundcloud_entry(play, now=None):
+    """SoundCloud の再生 1 件を確かめる。アーティストは、調べるまで URL のアカウント名にしておく。"""
+    if play.seconds * 1000 < MIN_MS:
+        return None, "too_short"
+    now = dt.datetime.now(dt.timezone.utc).timestamp() if now is None else now
+    if not OLDEST <= play.start <= now + 86400:
+        return None, "invalid"
+    artist = soundcloud.account_name(play.url)
+    if not artist:
+        return None, "invalid"
+    return Entry(play.start, play.start + play.seconds, play.title, artist, "", SOUNDCLOUD, 0, play.url), None
+
+
 class Spans:
     """重なりをまとめた時間の区間。ある区間と、何秒重なるかを調べる。"""
 
@@ -165,6 +184,9 @@ def entry_key(entry):
     elif entry.format == APPLE:
         # アーティストは調べて決めるので、取り直すと変わることがある。開始時刻と曲名と長さで見分ける
         text = f"{APPLE}|{entry.start:.0f}|{track_key(entry.title, '')}|{(entry.end - entry.start) * 1000:.0f}"
+    elif entry.format == SOUNDCLOUD:
+        # 長さは推定で、アーティストは調べて決めるので、開始時刻と曲の URL で見分ける
+        text = f"{SOUNDCLOUD}|{entry.start:.0f}|{entry.ref}"
     else:
         text = f"{entry.end:.0f}|{track_key(entry.title, entry.artist)}|{(entry.end - entry.start) * 1000:.0f}"
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
@@ -232,6 +254,8 @@ def _import_one(store, live, entry, result, source):
     # 推定 (Last.fm) は、ほかの取り込みと同じ時間なら足さない。時間で比べるので、曲名の表記が違ってもよい
     if entry.format == ESTIMATE and overlapping_imports(store, entry):
         return "already_imported"
+    if entry.format == SOUNDCLOUD and overlapping_imports(store, entry, BEFORE_SOUNDCLOUD):
+        return "overlaps"
     row = store.db.execute(
         "SELECT id, duration FROM tracks WHERE key=?", (track_key(entry.title, entry.artist),)
     ).fetchone()
@@ -243,7 +267,7 @@ def _import_one(store, live, entry, result, source):
         (row[0], entry.format, entry.end, SAME_PLAY_END, length, SAME_PLAY_LENGTH),
     ).fetchone():
         return "already_imported"
-    if entry.format != ESTIMATE:
+    if entry.format not in (ESTIMATE, SOUNDCLOUD):
         # 取り寄せた履歴は実際の長さなので、同じ時間の推定と入れ替える。
         # 推定は Spotify の分なので、Apple の履歴は、同じ曲の推定とだけ入れ替える
         same_track = (row["id"] if row else 0) if entry.format == APPLE else None
@@ -253,7 +277,7 @@ def _import_one(store, live, entry, result, source):
     # 曲の長さは、まだ分からない曲にだけ入れる
     duration = 0 if row and row["duration"] else entry.duration
     track_id = store.upsert_track(entry.title, entry.artist, entry.album, duration, entry.end)
-    play_id = store.new_play(track_id, APPLE_SOURCE if entry.format == APPLE else source, entry.start)
+    play_id = store.new_play(track_id, SOURCES.get(entry.format, source), entry.start)
     store.add_listen_rows(play_id, entry.start, entry.end)
     store.db.execute("INSERT INTO imports (key, play_id, format) VALUES (?,?,?)", (key, play_id, entry.format))
     result["seconds"] += length
@@ -263,6 +287,7 @@ def _import_one(store, live, entry, result, source):
 def read_files(paths, include_private=False, stdin=None):
     entries, skipped, used = [], collections.Counter(), []
     history = apple.History()
+    clouds = soundcloud.History()
     for path in paths:
         if path == "-":
             data = (stdin or sys.stdin.buffer).read()
@@ -275,9 +300,13 @@ def read_files(paths, include_private=False, stdin=None):
         try:
             if data[:4] == ZIP_MAGIC:
                 history.add_zip(data, path)
+                clouds.add_zip(data, path)
+            elif soundcloud.is_history(data):
+                clouds.add_csv(path, data)
+                continue
             elif history.add_file(path, data):
                 continue
-        except apple.Unreadable as e:
+        except (apple.Unreadable, soundcloud.Unreadable) as e:
             raise ImportFailed(str(e)) from e
         for name, items in documents(path, data):
             used.append((name, len(items)))
@@ -298,7 +327,14 @@ def read_files(paths, include_private=False, stdin=None):
             entries.append(entry)
         else:
             skipped[reason] += 1
-    return entries, skipped + history.skipped, used + history.used
+    # SoundCloud は、全部を読んでから長さを決める (次の再生の時刻を使うため)
+    for play in clouds.plays():
+        entry, reason = soundcloud_entry(play)
+        if entry:
+            entries.append(entry)
+        else:
+            skipped[reason] += 1
+    return entries, skipped + history.skipped + clouds.skipped, used + history.used + clouds.used
 
 
 LABELS = {
@@ -306,15 +342,28 @@ LABELS = {
     "not_music": "曲でない (曲名なし)", "too_short": "1 秒未満", "private": "プライベートセッション",
     "invalid": "内容が正しくない", "unknown": "知らない形式",
     "event": "再生の終わり以外の記録", "no_artist": "アーティストが分からない", "duplicate": "同じ再生の重複",
+    "overlaps": "ほかの取り込みと時間が重なる",
 }
 
 
+def set_covers(store, entries, found):
+    """画像の無い曲に、SoundCloud の画像の URL を入れる。画像は、サーバが後から順に取りに行く。"""
+    for entry in entries:
+        artwork = found.get(entry.ref, {}).get("artwork")
+        if artwork:
+            store.db.execute(
+                "UPDATE tracks SET cover_url=?, cover_tries=0 WHERE key=? AND cover='' AND cover_url=''",
+                (artwork, track_key(entry.title, entry.artist)),
+            )
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Spotify や Apple Music の再生履歴を取り込む")
+    parser = argparse.ArgumentParser(description="Spotify、Apple Music、SoundCloud の再生履歴を取り込む")
     parser.add_argument("files", nargs="+", help="ZIP、JSON、CSV。- は標準入力")
     parser.add_argument("--data", default=os.environ.get("DATA_DIR", "/data"), help="データのフォルダ")
     parser.add_argument("--dry-run", action="store_true", help="件数を調べるだけで、何も変えない")
     parser.add_argument("--include-private", action="store_true", help="プライベートセッションの再生も取り込む")
+    parser.add_argument("--no-lookup", action="store_true", help="SoundCloud の投稿者名を問い合わせない")
     args = parser.parse_args(argv)
     database = os.path.join(args.data, "nowplaying.db")
     if not os.path.isfile(database):
@@ -332,6 +381,21 @@ def main(argv=None):
             if skipped[reason]:
                 print(f"  {label}: {skipped[reason]} 件", file=sys.stderr)
         return 1
+    found = {}
+    urls = [e.ref for e in entries if e.format == SOUNDCLOUD]
+    if urls:
+        offline = args.dry_run or args.no_lookup
+        try:
+            found = soundcloud.look_up(
+                urls, os.path.join(args.data, "soundcloud-tracks.json"), offline,
+                progress=lambda done, total: print(f"  投稿者名を調べています {done}/{total}", flush=True))
+        except soundcloud.LookupFailed as e:
+            print(f"{e}。何も取り込んでいません。時間をおいて、もう一度実行してください。", file=sys.stderr)
+            return 1
+        except OSError as e:
+            print(f"調べた結果を保存できません: {e}", file=sys.stderr)
+            return 1
+        entries = [e._replace(artist=found[e.ref]["artist"]) if e.ref else e for e in entries]
     if args.dry_run:
         # 本物は読むだけにして、写しに取り込んで数える
         store = Store(":memory:", offset_seconds=offset)
@@ -345,6 +409,8 @@ def main(argv=None):
         store = Store(database, offset_seconds=offset)
     try:
         result = import_entries(store, entries) + skipped
+        if found and not args.dry_run:
+            set_covers(store, entries, found)
     finally:
         store.close()
     seconds = result.pop("seconds", 0)
@@ -358,6 +424,12 @@ def main(argv=None):
     if replaced:
         print(f"  Last.fm の推定と入れ替える: {replaced} 件")
     print(f"{'取り込める' if args.dry_run else '取り込んだ'}時間: {seconds / 3600:.1f} 時間")
+    if found:
+        named = sum(info["found"] for info in found.values())
+        if args.dry_run and not args.no_lookup and named < len(found):
+            print(f"SoundCloud の {len(found)} 曲の投稿者名は、取り込むときに問い合わせます。")
+        else:
+            print(f"投稿者名: SoundCloud の公開情報 {named} 曲、URL のアカウント名 {len(found) - named} 曲")
     if args.dry_run:
         print("確認だけなので、何も変えていません。")
     return 0
