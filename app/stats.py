@@ -353,12 +353,13 @@ def report(store, kind, key, now, limit=20):
         previous_day = day
 
     # 出典の表示が必要な取り込み元が、この期間に含まれるか
-    credits = []
-    if store.db.execute(
-        "SELECT 1 FROM listens l JOIN imports i ON i.play_id = l.play_id "
-        "WHERE i.format = 'lastfm' AND l.lhour >= ? AND l.lhour < ? LIMIT 1", (first, last),
-    ).fetchone():
-        credits.append("Last.fm")
+    credits = [
+        name for form, name in (("lastfm", "Last.fm"), ("spotify-api", "Spotify"))
+        if store.db.execute(
+            "SELECT 1 FROM listens l JOIN imports i ON i.play_id = l.play_id "
+            "WHERE i.format = ? AND l.lhour >= ? AND l.lhour < ? LIMIT 1", (form, first, last),
+        ).fetchone()
+    ]
 
     return {
         "credits": credits,

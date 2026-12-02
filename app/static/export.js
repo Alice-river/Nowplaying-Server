@@ -544,10 +544,14 @@
     if (index < list.length - 1) ctx.globalAlpha = clamp((per - local) / FADE);
     TEMPLATES[list[index]](ctx, f, { x: f.side, y: f.top, w: f.width - f.side * 2, h: f.height - f.top - f.bottom }, local);
     ctx.restore();
-    // Last.fm の記録を含むときは、出典を入れる (利用規約で必要)
-    if ((report.credits || []).includes('Last.fm')) {
-      write(ctx, 'Data from Last.fm · powered by AudioScrobbler', f.width / 2, f.height - Math.max(18, f.bottom - 48),
-        { size: 20, color: INK_2, align: 'center' });
+    // 取得元の出典を入れる (それぞれの規約で必要)
+    const credits = report.credits || [];
+    const credit = [
+      credits.includes('Last.fm') ? 'Data from Last.fm · powered by AudioScrobbler' : '',
+      credits.includes('Spotify') ? 'Data from Spotify' : '',
+    ].filter(Boolean).join(' / ');
+    if (credit) {
+      write(ctx, credit, f.width / 2, f.height - Math.max(18, f.bottom - 48), { size: 20, color: INK_2, align: 'center' });
     }
   }
 

@@ -28,7 +28,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-import lastfm
+import spotify
 import stats
 from access import AccessVerifier, Denied
 from clean import EMPTY, clean_state, clean_text
@@ -68,7 +68,7 @@ class State:
         self.tracker = None
         self.cover_dir = ""
         self.remote = Remote()
-        self.lastfm = None  # Last.fm からの取得 (設定があるときだけ)
+        self.spotify = None  # Spotify の API からの取得 (認可があるときだけ動く)
         self.access = AccessVerifier(
             os.environ.get("CF_ACCESS_TEAM_DOMAIN", ""), os.environ.get("CF_ACCESS_AUD", "")
         )
@@ -198,9 +198,8 @@ async def lifespan(_app):
         clean=clean_text,
     )
     tasks = [asyncio.create_task(expire_loop()), asyncio.create_task(enricher.run())]
-    S.lastfm = lastfm.from_environment(S.store, os.environ, clean=clean_text)
-    if S.lastfm:
-        tasks.append(asyncio.create_task(S.lastfm.run()))
+    S.spotify = spotify.Sync(S.store, spotify.Spotify(spotify.token_path(DATA_DIR)), clean=clean_text)
+    tasks.append(asyncio.create_task(S.spotify.run()))
     yield
     for task in tasks:
         task.cancel()
@@ -281,10 +280,10 @@ async def api_stats(
         raise HTTPException(status_code=400, detail="bad period") from None
 
 
-@app.get("/api/lastfm")
-async def api_lastfm():
-    """Last.fm からの取得の状況。キーは返さない。"""
-    return S.lastfm.status() if S.lastfm else {"enabled": False}
+@app.get("/api/spotify")
+async def api_spotify():
+    """Spotify からの取得の状況。認可の中身は返さない。"""
+    return S.spotify.status() if S.spotify else {"enabled": False}
 
 
 @app.get("/api/recent")

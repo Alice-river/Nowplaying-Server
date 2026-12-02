@@ -134,23 +134,34 @@ docker run --rm -i --network none --memory 1g -v "$PWD/data":/data nowplaying-ap
 - 記録するのは、曲名、アーティスト、アルバム、時刻、聴いた長さ、曲の長さだけです。
 - 同じ再生は 1 回だけです。Agent が記録した時間と半分より多く重なる再生も取り込みません。
 
-## Last.fm から定期的に取り込む (任意)
+## Spotify の API から定期的に取り込む (任意)
 
-[Last.fm](https://www.last.fm/) に Spotify などを連携すると、どの端末で聴いた曲も Last.fm に記録されます。このサーバは、それを API で 5 分ごとに取り込めます。
+Spotify の「最近再生した曲」(直近 50 曲まで) を 5 分ごとに取りに行きます。どの端末で聴いた曲も記録できます。
 
-1. Last.fm のアカウントを作り、[アプリの連携](https://www.last.fm/settings/applications)で Spotify をつなぐ。
-2. [API キーを作る](https://www.last.fm/api/account/create) (使うのは「API key」だけ。Shared secret は使いません)。
-3. サーバで設定する。ユーザー名とキーを聞かれます。
+> **使う前に:** Spotify の [Developer Policy](https://developer.spotify.com/policy) (III.13) は、Spotify の内容を分析して利用統計や指標を作ることを禁じています。[規約](https://developer.spotify.com/terms)には、保存の期間などの制限もあります。この機能はそれに反すると読める使い方なので、アプリを停止されるなどの可能性を理解したうえで、自分の判断と責任で使ってください。一般公開するページには使わないでください。
+
+必要なもの: Spotify Premium、ブラウザと Python のある PC。
+
+1. [Spotify の開発者ページ](https://developer.spotify.com/dashboard)でアプリを作る (使う API は「Web API」)。**Redirect URI** に `http://127.0.0.1:8898/callback` を登録する。
+2. PC で認可する。Client ID を聞かれ、ブラウザが開きます。Client secret は使いません。`--` の後ろは、サーバに結果を渡すコマンドです。
 
 ```bash
-sudo sh tools/set-lastfm.sh .
+python tools/spotify_auth.py -- ssh user@server docker exec -i nowplaying python spotify.py --set-token
 ```
 
-- **聴いた長さは推定です。** Last.fm が教えるのは曲と開始時刻だけなので、曲の長さ (次の曲が早く始まれば、そこまで。長さが不明なら 210 秒) を聴いたことにします。Last.fm には、30 秒より長い曲を半分か 4 分以上聴いたものだけが記録されます。
-- 聴き始めて 10 分以上たった曲を取り込みます。初回と 1 日 1 回は、直近 14 日を取り直します。それより前の分は、上の履歴の取り込みを使ってください。
+サーバの操作は次のとおりです。
+
+```bash
+docker compose exec app python spotify.py --check        # 読めるかを確かめる (何も記録しない)
+docker compose exec app python spotify.py --disconnect   # 認可を消して、取得をやめる
+```
+
+- **認可は 6 か月で切れます。** 期限はページの下に出ます。切れたら 2. をもう一度実行します。
+- 認可の内容は `data/spotify.json` に保存します。`data` のバックアップにも含まれるので、扱いに注意してください。
+- **聴いた長さは推定です。** API の再生した時刻を、聴き終わった時刻とみなし (Spotify の説明には明記がありません)、曲の長さ (前の曲の時刻からの間隔が短ければ、そこまで) を聴いたことにします。ポッドキャストは含まれません。
+- 一度に取れるのは直近 50 曲までです。サーバを長く止めていた分は、上の履歴の取り込みを使ってください。
 - **二重に数えないために**、Agent が記録した時間、取り込み済みの履歴と重なる分は取り込みません。あとから Spotify の履歴を取り込むと、同じ時間の推定は実際の長さに入れ替わります。同じ曲を Agent でも記録する場合は、Agent の「Spotify は統計に記録しない」をオンにしてください。
-- Last.fm の記録はソースを区別できないので、すべて `LASTFM_SOURCE` (既定 `Spotify`) として記録します。Spotify 以外も Last.fm に送っている場合は注意してください。
-- [利用規約](https://www.last.fm/api/tos): 非商用で使い、出典を表示します (ページの下と、該当する期間の書き出し画像に出ます)。**ページを一般公開するには、Last.fm の事前の承認が必要です。**
+- 以前の版の Last.fm からの取り込みは、Last.fm の API の有料化に伴って廃止しました。取り込み済みの記録は残り、出典も表示します。
 
 ## データ
 
@@ -168,7 +179,7 @@ docker compose stop && sudo cp -a data data.bak && docker compose start
 | `GET /api/periods` | 記録がある期間の一覧 |
 | `GET /api/stats?kind=month&key=2026-11&limit=20` | 期間の集計。`kind` は `all` `year` `season` `month` `week` `day` |
 | `GET /api/recent?limit=30` | 最近の再生 |
-| `GET /api/lastfm` | Last.fm からの取得の状況 (設定していなければ `enabled: false`) |
+| `GET /api/spotify` | Spotify からの取得の状況 (認可していなければ `enabled: false`) |
 | `GET /api/control` | この相手が操作できるか (`allowed`)、受け付ける PC があるか (`available`) |
 | `POST /api/control` | PC の操作 ([詳しく](#pc-の操作)) |
 | `GET /healthz` | 動作確認 |

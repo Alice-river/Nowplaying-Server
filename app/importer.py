@@ -1,4 +1,4 @@
-"""Spotify、Apple Music、SoundCloud から取り寄せた再生履歴を、記録に取り込む (Last.fm からの取得 lastfm.py も、ここを通して足す)。
+"""Spotify、Apple Music、SoundCloud から取り寄せた再生履歴を、記録に取り込む (Spotify の API からの取得 spotify.py も、ここを通して足す)。
 
 使い方 (データのあるサーバで):
   python importer.py [--dry-run] [--include-private] [--no-lookup] [--data /data] <ZIP か JSON か CSV> ...
@@ -37,11 +37,13 @@ from store import SCHEMA, Store, track_key
 SOURCE = "Spotify"
 APPLE = "apple"  # Apple から取り寄せた履歴
 APPLE_SOURCE = "Apple Music"
-ESTIMATE = "lastfm"  # 聴いた長さが推定の取り込み
+ESTIMATE = "lastfm"  # 聴いた長さが推定の取り込み (以前の Last.fm からの分)
+SPOTIFY_API = "spotify-api"  # Spotify の API からの取り込み (長さは推定)
+ESTIMATES = (ESTIMATE, SPOTIFY_API)
 SOUNDCLOUD = "soundcloud"  # SoundCloud から取り寄せた履歴 (長さは推定)
 SOURCES = {APPLE: APPLE_SOURCE, SOUNDCLOUD: "SoundCloud"}  # 形式でソース名が決まるもの
-# 実際の長さが分かる形式と、Last.fm。SoundCloud の推定は、これらと同じ時間なら足さない
-BEFORE_SOUNDCLOUD = ("extended", "basic", APPLE, ESTIMATE)
+# 実際の長さが分かる形式と、定期取得の推定。SoundCloud の推定は、これらと同じ時間なら足さない
+BEFORE_SOUNDCLOUD = ("extended", "basic", APPLE, *ESTIMATES)
 MEMBER_RE = re.compile(
     r"(^|/)(Streaming_History_Audio[^/]*|endsong[^/]*|StreamingHistory(_music)?_?\d*)\.json$", re.IGNORECASE
 )
@@ -181,6 +183,9 @@ def entry_key(entry):
     if entry.format == ESTIMATE:
         # Last.fm は聴いた長さが推定で、取り直すと変わることがあるので、開始時刻と曲で見分ける
         text = f"{ESTIMATE}|{entry.start:.0f}|{track_key(entry.title, entry.artist)}"
+    elif entry.format == SPOTIFY_API:
+        # 長さは推定で変わることがあるので、再生した時刻 (終わり) と曲で見分ける
+        text = f"{SPOTIFY_API}|{entry.end:.3f}|{track_key(entry.title, entry.artist)}"
     elif entry.format == APPLE:
         # アーティストは調べて決めるので、取り直すと変わることがある。開始時刻と曲名と長さで見分ける
         text = f"{APPLE}|{entry.start:.0f}|{track_key(entry.title, '')}|{(entry.end - entry.start) * 1000:.0f}"
@@ -251,8 +256,8 @@ def _import_one(store, live, entry, result, source):
         return "already_imported"
     if live.overlap(entry.start, entry.end) > length / 2:
         return "already_recorded"
-    # 推定 (Last.fm) は、ほかの取り込みと同じ時間なら足さない。時間で比べるので、曲名の表記が違ってもよい
-    if entry.format == ESTIMATE and overlapping_imports(store, entry):
+    # 定期取得の推定は、ほかの取り込みと同じ時間なら足さない。時間で比べるので、曲名の表記が違ってもよい
+    if entry.format in ESTIMATES and overlapping_imports(store, entry):
         return "already_imported"
     if entry.format == SOUNDCLOUD and overlapping_imports(store, entry, BEFORE_SOUNDCLOUD):
         return "overlaps"
@@ -267,11 +272,11 @@ def _import_one(store, live, entry, result, source):
         (row[0], entry.format, entry.end, SAME_PLAY_END, length, SAME_PLAY_LENGTH),
     ).fetchone():
         return "already_imported"
-    if entry.format not in (ESTIMATE, SOUNDCLOUD):
+    if entry.format not in (*ESTIMATES, SOUNDCLOUD):
         # 取り寄せた履歴は実際の長さなので、同じ時間の推定と入れ替える。
         # 推定は Spotify の分なので、Apple の履歴は、同じ曲の推定とだけ入れ替える
         same_track = (row["id"] if row else 0) if entry.format == APPLE else None
-        for play_id in overlapping_imports(store, entry, (ESTIMATE,), same_track):
+        for play_id in overlapping_imports(store, entry, ESTIMATES, same_track):
             delete_imported(store, play_id)
             result["replaced"] += 1
     # 曲の長さは、まだ分からない曲にだけ入れる
@@ -422,7 +427,7 @@ def main(argv=None):
         if result[reason]:
             print(f"  {label}: {result[reason]} 件")
     if replaced:
-        print(f"  Last.fm の推定と入れ替える: {replaced} 件")
+        print(f"  定期取得の推定と入れ替える: {replaced} 件")
     print(f"{'取り込める' if args.dry_run else '取り込んだ'}時間: {seconds / 3600:.1f} 時間")
     if found:
         named = sum(info["found"] for info in found.values())
