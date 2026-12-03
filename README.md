@@ -128,7 +128,7 @@ docker run --rm -i --memory 1g -v "$PWD/data":/data nowplaying-app python import
 docker run --rm -i --network none --memory 1g -v "$PWD/data":/data nowplaying-app python importer.py --dry-run - < Apple_Media_Services.zip
 ```
 
-- **実際に取り寄せたファイルでは未確認です。** Apple は列の説明を公開していないので、公開されている解析プログラムに合わせています。必要な列が無いときは、ファイルにある列の名前を出して止まります。先に `--dry-run` で件数を確かめてください。
+- Apple は列の説明を公開していないので、公開されている解析プログラムに合わせています。実際に取り寄せたファイル 1 件 (日本のアカウント、2026 年) で取り込めることを確認しました。形式は変わることがあります。必要な列が無いときは、ファイルにある列の名前を出して止まります。先に `--dry-run` で件数を確かめてください。
 - 再生は `Apple Music Play Activity.csv` の、再生の終わり (`PLAY_END`) の記録を数えます。ソースは「Apple Music」です。
 - このファイルにアーティスト名が無い場合は、同じ取り寄せの中のライブラリと再生の一覧から調べます。1 人に決まらない再生は取り込まず、件数を「アーティストが分からない」に出します。
 - 記録するのは、曲名、アーティスト、アルバム、時刻、聴いた長さ、曲の長さだけです。
