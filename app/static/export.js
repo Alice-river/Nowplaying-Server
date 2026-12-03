@@ -95,12 +95,44 @@
     return `${chars.slice(0, low).join('')}…`;
   }
 
+  // 2 行に分ける。1 行目に入るだけ入れて、空白があればそこで切る
+  function split(ctx, value, width) {
+    const chars = Array.from(value);
+    let end = chars.length;
+    while (end > 1 && ctx.measureText(chars.slice(0, end).join('')).width > width) end -= 1;
+    const space = chars.lastIndexOf(' ', end);
+    if (space > end * 0.5 && ctx.measureText(chars.slice(space + 1).join('')).width <= width) end = space;
+    return [chars.slice(0, end).join('').trim(), chars.slice(end).join('').trim()];
+  }
+
+  // width に入らない文字は、切らずに小さくする。それでも長いものは 2 行にする (「…」は、よほど長いときだけ)。
+  // フォントの幅は端末で違う (iPhone は広い) ので、描くときに測って決める
   function write(ctx, value, x, y, { size, weight = 500, color = INK, width = Infinity, align = 'left' }) {
     font(ctx, size, weight);
     ctx.fillStyle = color;
     ctx.textAlign = align;
     ctx.textBaseline = 'alphabetic';
-    ctx.fillText(width === Infinity ? value : fit(ctx, value, width), x, y);
+    const text = String(value);
+    const needed = width === Infinity ? 0 : ctx.measureText(text).width;
+    if (needed <= width) { ctx.fillText(text, x, y); return; }
+    // 数字や短い言葉は、1 行のまま小さくする
+    const ratio = (width / needed) * 0.98;
+    if (ratio >= 0.7 || (ratio >= 0.4 && /^[\d,.▲▼+\- %時間分秒月日年]+$/.test(text))) {
+      font(ctx, size * ratio, weight);
+      ctx.fillText(fit(ctx, text, width), x, y);
+      return;
+    }
+    let small = size * 0.6;
+    let lines;
+    for (;;) {
+      font(ctx, small, weight);
+      lines = split(ctx, text, width);
+      if (ctx.measureText(lines[1]).width <= width || small <= size * 0.45) break;
+      small *= 0.94;
+    }
+    // 元の 1 行の高さの中に、2 行を収める。このあと幅を測る呼び出し元のために、フォントは小さいままにする
+    ctx.fillText(lines[0], x, y - small * 0.75);
+    ctx.fillText(fit(ctx, lines[1], width), x, y + small * 0.35);
   }
 
   // 下から少し持ち上げながら現れる
